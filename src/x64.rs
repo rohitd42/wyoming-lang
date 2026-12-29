@@ -82,6 +82,12 @@ pub enum Cond {
     LessEqual,
     Greater,
 }
+impl Cond {
+    /// Holds just when the other one does not.
+    pub fn opposite(self) -> Cond {
+        CONDS[CONDS.iter().position(|c| c.0 == self).unwrap() ^ 1].0
+    }
+}
 const CONDS: [(Cond, u8, &str); 12] = [
     (Cond::Overflow, 0, "o"),
     (Cond::NoOverflow, 1, "no"),
