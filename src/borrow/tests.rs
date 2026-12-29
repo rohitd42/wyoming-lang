@@ -53,14 +53,14 @@ fn a_loop_may_walk_along_a_slice() {
 #[test]
 fn values_are_used_once_unless_they_are_copy() {
     yes(&format!("{TOKEN} fn f() {{ eat(make()); }}"));
-    no(&format!("{TOKEN} fn f() {{ let t = make(); eat(t); eat(t); }}"), "'t' is gone");
+    no(&format!("{TOKEN} fn f() {{ let t = make(); eat(t); eat(t); }}"), "'t' may have no value");
     no(&format!("{TOKEN} fn f() {{ let t = make(); }}"), "'t' has to be used up");
     no(&format!("{TOKEN} fn f(c: bool) {{ let t = make(); if c {{ eat(t); }} }}"), "'t' has to be used up");
     yes(&format!("{TOKEN} fn f(c: bool) {{ let t = make(); if c {{ eat(t); }} else {{ eat(t); }} }}"));
     no(&format!("{TOKEN} fn f() {{ let mut t = make(); t = make(); eat(t); }}"), "old value");
     no(&format!("{TOKEN} struct P {{ t: Token, n: u8 }} fn f(p: P) {{ let P {{ t: _, n }} = p; }}"), "field 't'");
-    no(&format!("{TOKEN} fn f(c: bool) {{ let t = make(); while c {{ eat(t); }} eat(t); }}"), "gone");
-    no("fn f(c: bool) -> u8 { let x: u8; if c { x = 1; } x }", "may be gone or not set");
+    no(&format!("{TOKEN} fn f(c: bool) {{ let t = make(); while c {{ eat(t); }} eat(t); }}"), "'t' may have no value");
+    no("fn f(c: bool) -> u8 { let x: u8; if c { x = 1; } x }", "'x' may have no value");
 }
 
 #[test]

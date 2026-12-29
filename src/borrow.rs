@@ -194,8 +194,7 @@ impl Point<'_> {
         if self.s.sure.contains(&l) {
             return Ok(());
         }
-        let why = if self.s.maybe.contains(&l) { "may be" } else { "is" };
-        self.fail(format!("{} {why} gone or not set here", self.name(l)))
+        self.fail(format!("{} may have no value here: it was given away or never set", self.name(l)))
     }
 
     /// Checks that no live reference minds.
