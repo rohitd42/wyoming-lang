@@ -1,5 +1,10 @@
 //! Writes LLVM IR for code that assigns to variables. LLVM only knows values that never
 //! change, so where paths meet this adds a `phi` for each variable that is used later.
+//! It also leaves out instructions whose result has a name already.
+
+mod simplify;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -201,6 +206,7 @@ impl Writer {
         let mut ends: BTreeMap<usize, BTreeMap<usize, String>> = BTreeMap::new();
         let mut bodies: BTreeMap<usize, String> = BTreeMap::new();
         let mut entry = String::new();
+        let mut names = simplify::Names::default();
         for b in &order {
             let preds: Vec<usize> = before.get(b).into_iter().flatten().copied().collect();
             let mut now: BTreeMap<usize, String> = match preds.as_slice() {
@@ -208,27 +214,33 @@ impl Writer {
                 _ if *b == 0 => BTreeMap::new(),
                 _ => live[b].iter().map(|x| (*x, format!("%v{x}.{b}"))).collect(),
             };
-            let text = |ps: &[Piece], now: &BTreeMap<usize, String>| {
+            let text = |ps: &[Piece], now: &BTreeMap<usize, String>, names: &simplify::Names| {
                 let one = |p: &Piece| match p {
                     Piece::Text(s) => s.clone(),
-                    Piece::Value(v) => show(v, now),
+                    Piece::Value(v) => names.of(show(v, now)),
                 };
                 ps.iter().map(one).collect::<String>()
             };
             let mut body = String::new();
+            names.enter_block();
             for op in &self.blocks[*b].ops {
                 match op {
                     Op::Set(x, v) => {
-                        let v = show(v, &now);
+                        let v = names.of(show(v, &now));
                         now.insert(*x, v);
                     }
-                    Op::Code(out, ps) => {
-                        let out = out.map(|t| format!("%t{t} = ")).unwrap_or_default();
-                        let _ = writeln!(body, "  {out}{}", text(ps, &now));
+                    Op::Code(None, ps) => {
+                        let _ = writeln!(body, "  {}", text(ps, &now, &names));
+                    }
+                    Op::Code(Some(t), ps) => {
+                        let (name, text) = (format!("%t{t}"), text(ps, &now, &names));
+                        if let Some(text) = names.define(&name, text) {
+                            let _ = writeln!(body, "  {name} = {text}");
+                        }
                     }
                 }
             }
-            let _ = writeln!(body, "  {}", text(&self.blocks[*b].end, &now));
+            let _ = writeln!(body, "  {}", text(&self.blocks[*b].end, &now, &names));
             ends.insert(*b, now);
             bodies.insert(*b, body);
         }
