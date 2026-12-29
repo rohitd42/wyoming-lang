@@ -32,6 +32,7 @@ impl Specs<'_> {
                 match env.get(name) {
                     Some(n) => match n.now {
                         Some(t) => t,
+                        None if n.old.is_none() && n.new.is_none() => return err(line, format!("'{name}' has no value here")),
                         None => return err(line, format!("say '{name}.old' or '{name}.new' here")),
                     },
                     None => match self.module.consts.get(name) {

@@ -4,12 +4,13 @@
 //! structs and enums are datatypes. A mutable reference has two values: the one it leads
 //! to now, and the one that will be there when the borrow ends.
 
-mod expr;
+pub mod expr;
 mod items;
 #[cfg(test)]
 mod tests;
 
-pub use items::{Lemma, Obligation};
+pub use expr::bytes;
+pub use items::{Known, Lemma, Obligation};
 
 use crate::logic::*;
 use crate::lower::Module;

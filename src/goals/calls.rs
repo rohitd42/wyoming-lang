@@ -1,0 +1,53 @@
+//! Calls, which only rely on the contract of the other function.
+
+use super::*;
+
+impl Exec<'_> {
+    /// The meaning of names in a contract. `after` has the output at the end, for a
+    /// postcondition; there, what a mutable reference leads to has two values.
+    pub fn contract_env(&self, f: &Function, params: &[Val], result: Option<Val>, (before, after): (Term, Option<Term>)) -> Env {
+        let mut env = Env::new();
+        for (l, v) in f.param_locals().zip(params) {
+            let decl = &f.locals[l];
+            let both = after.is_some() && decl.ty.is_mut_ref();
+            let now = Some(v.now).filter(|_| !both);
+            env.insert(decl.name.clone(), Named { old: Some(v.now), now, new: v.end.filter(|_| both) });
+        }
+        if let Some(r) = result {
+            env.insert("result".into(), Named { old: None, now: Some(r.now), new: r.end });
+        }
+        if f.promises.io {
+            let now = if after.is_some() { None } else { Some(before) };
+            env.insert("output".into(), Named { old: Some(before), now, new: after });
+        }
+        env
+    }
+
+    pub fn call(&mut self, s: &mut State, function: usize, args: &[Operand], to: Local) -> Res<()> {
+        let g = &self.p.functions[function];
+        let args: Vec<Val> = args.iter().map(|a| self.operand(s, a)).collect();
+        let before = s.output;
+        let env = self.contract_env(g, &args, None, (before, None));
+        for r in &g.contract.requires {
+            let claim = self.specs.formula(r, &env)?;
+            self.show(s, format!("what '{}' requires in line {}", g.name, r.line), claim);
+        }
+        if self.f.promises.total && promises::may_call(self.p, function, self.id) {
+            let (Some(own), Some(m)) = (self.measure, &g.contract.decreases) else {
+                return err(self.line, format!("'{}' and '{}' call each other, so to be total they need a 'decreases'", self.f.name, g.name));
+            };
+            let next = self.specs.number(m, &env)?;
+            self.show(s, "that the recursion ends", and(le(int(0), next), lt(next, own)));
+        }
+        let result = self.unknown(s, &g.name, &g.locals[RESULT].ty);
+        if g.promises.io {
+            s.output = fresh("output", Sort::seq(Sort::Int));
+        }
+        let env = self.contract_env(g, &args, Some(result), (before, Some(s.output)));
+        for e in &g.contract.ensures {
+            s.learn(self.specs.formula(e, &env)?);
+        }
+        self.store(s, &to.into(), result);
+        Ok(())
+    }
+}

@@ -1,0 +1,112 @@
+use super::*;
+use crate::{borrow, lower::lower, prover, syntax::parser::parse};
+use std::time::Duration;
+
+const LIMIT: Duration = Duration::from_secs(3);
+
+/// What of a file could not be proven.
+fn run(text: &str) -> Res<Vec<String>> {
+    reset();
+    let m = lower(&parse(text)?)?;
+    let mut specs = Specs::new(&m);
+    specs.define_all(&mut |g| prover::find(g, LIMIT).ok())?;
+    let mut out = vec![];
+    specs.lemmas(&mut out)?;
+    for (i, f) in m.program.functions.iter().enumerate() {
+        promises(&m.program, f)?;
+        let c = borrow::solve(&m.program, f)?;
+        borrow::check(&m.program, f, &c)?;
+        out.extend(goals(&specs, i, &c)?);
+    }
+    Ok(out.into_iter().filter(|o| prover::prove(&o.goal, LIMIT).is_err()).map(|o| format!("{} in line {}", o.what, o.line)).collect())
+}
+#[track_caller]
+fn yes(text: &str) {
+    let left = run(text).unwrap_or_else(|e| panic!("{e}"));
+    assert!(left.is_empty(), "{left:?}");
+}
+#[track_caller]
+fn no(text: &str, why: &str) {
+    match run(text) {
+        Err(e) => assert!(e.to_string().contains(why), "{e}"),
+        Ok(left) => assert!(left.iter().any(|l| l.contains(why)), "{left:?}"),
+    }
+}
+
+#[test]
+fn operators_have_to_work() {
+    yes("fn f(a: u8, b: u8) -> u8 requires { a + b <= 255 } { a + b }");
+    no("fn f(a: u8, b: u8) -> u8 { a + b }", "addition does not overflow");
+    no("fn f(a: i32) -> i32 { -a }", "subtraction");
+    no("fn f(a: i32, b: i32) -> i32 requires { b != 0 } { a / b }", "division");
+    yes("fn f(a: i32, b: i32) -> i32 requires { b > 0 } ensures { a >= 0 ==> result == a / b, a == -7 && b == 2 ==> result == -3 } { a / b }");
+    no("fn f(a: u8, n: u32) -> u8 { a >> n }", "shift");
+    yes("fn f(a: u8) -> u8 ensures { result == a / 4 } { a >> 2 }");
+    yes("fn f(a: u32) -> u8 ensures { a < 256 ==> result == a } { a as u8 }");
+    no("fn f(a: u32) -> u8 ensures { result == a } { a as u8 }", "ensures");
+    no("fn f(s: &[u8], i: usize) -> u8 { s[i] }", "index");
+    no("fn f(s: &[u8], i: usize) -> &[u8] { &s[i..] }", "range");
+    yes("#![dialect(Rust)] fn f(s: &[u8], i: usize) -> u8 { s[i] + 1 }");
+    no("#![dialect(Rust)] #[never_panics] fn f(s: &[u8], i: usize) -> u8 { s[i] }", "never panics");
+}
+
+#[test]
+fn borrows_give_their_final_value_back() {
+    yes("fn f() -> u8 ensures { result == 7 } { let mut x = 1u8; let r = &mut x; *r = 5; *r += 2; x }");
+    no("fn f() -> u8 ensures { result == 5 } { let mut x = 1u8; let r = &mut x; *r = 5; *r += 2; x }", "ensures");
+    yes("fn f(x: &mut u8) requires { x < 9 } ensures { x.new == x.old + 1 } { *x += 1; }");
+    yes("fn inc(x: &mut u8) requires { x < 9 } ensures { x.new == x.old + 1 } { *x += 1; }
+        fn f() -> u8 ensures { result == 3 } { let mut a = 1; inc(&mut a); inc(&mut a); a }");
+    yes("fn f(c: bool) -> u8 ensures { result == 3 } { let mut a = 1; let mut b = 2; { let r = if c { &mut a } else { &mut b }; *r = 3; } if c { a } else { b } }");
+    // The caller learns what happens through a returned reference.
+    yes("fn at(s: &mut [u8], i: usize) -> &mut u8 requires { i < len(s) } ensures { result.now == s.old[i], s.new == update(s.old, i, result.new) } { &mut s[i] }
+        fn f(s: &mut [u8]) requires { len(s) == 3 } ensures { s.new == update(s.old, 1, 9) } { let r = at(s, 1); *r = 9; }");
+    yes("fn f(s: &mut [u8]) requires { len(s) == 4 } ensures { s.new[1] == s.old[1], s.new[2] == 8 } { let t = &mut s[2..]; t[0] = 8; }");
+}
+
+const COUNT: &str = "spec fn above(s: Seq<int>, limit: int) -> int decreases { len(s) } { if len(s) == 0 { 0 } else { (if s[0] > limit { 1 } else { 0 }) + above(s[1..], limit) } }\n";
+
+#[test]
+fn loops_need_invariants() {
+    let count = |inv: &str, step: &str| format!("{COUNT} #[total] fn count(s: &[u8], limit: u8) -> usize ensures {{ result == above(s, limit) }} {{
+        let mut n = 0; let mut i = 0;
+        while i < s.len() invariant {{ {inv} }} decreases {{ len(s) - i }} {{ if s[i] > limit {{ n += 1; }} {step} }}
+        n }}");
+    yes(&count("i <= len(s), n <= i, n + above(s[i..], limit) == above(s, limit)", "i += 1;"));
+    no(&count("i <= len(s), n + above(s[i..], limit) == above(s, limit)", "i += 1;"), "addition");
+    no(&count("i <= len(s), n <= i", "i += 1;"), "ensures");
+    no(&count("i <= len(s), n <= i, n + above(s[i..], limit) == above(s, limit)", ""), "loop ends");
+    no("#[total] fn f() { loop {} }", "needs a 'decreases'");
+    yes("fn f() ensures { false } { loop {} }");
+}
+
+#[test]
+fn for_loops_over_slices() {
+    yes("#[total] fn fill(s: &mut [u8], x: u8) ensures { forall |k: int| 0 <= k && k < len(s.old) ==> s.new[k] == x } {
+        for i in 0..s.len() invariant { forall |k: int| 0 <= k && k < i ==> s.now[k] == x } { s[i] = x; } }");
+    no("fn fill(s: &mut [u8], x: u8) ensures { forall |k: int| 0 <= k && k < len(s.old) ==> s.new[k] == x } {
+        for i in 1..s.len() invariant { forall |k: int| 0 <= k && k < i ==> s.now[k] == x } { s[i] = x; } }", "invariant before");
+}
+
+#[test]
+fn calls_only_rely_on_contracts() {
+    no("fn two() -> u8 { 2 } fn f() -> u8 ensures { result == 2 } { two() }", "ensures");
+    no("fn g(x: u8) requires { x > 3 } {} fn f(x: u8) { g(x); }", "requires");
+    yes("#[total] fn down(n: u32) -> u32 ensures { result == 0 } decreases { n } { if n == 0 { 0 } else { down(n - 1) } }");
+    no("#[total] fn up(n: u32) -> u32 decreases { n } { if n == 9 { 0 } else { up(n) } }", "recursion");
+    no("fn a() {} #[total] fn b() { a(); }", "which does not");
+    no("fn a() { print!(\"hi\"); }", "#[io]");
+    yes("#[io] fn hi() ensures { output.new == output.old ++ \"hi\" } { print!(\"hi\"); }
+        #[io] fn f() ensures { output.new == output.old ++ \"hihi\" } { hi(); hi(); }");
+}
+
+#[test]
+fn types_with_invariants_and_variants() {
+    let range = "struct Range { lo: u32, hi: u32 } invariant { self.lo <= self.hi } impl Copy for Range {}\n";
+    yes(&format!("{range} fn size(r: Range) -> u32 {{ r.hi - r.lo }} fn make(a: u32) -> Range requires {{ a < 100 }} {{ Range {{ lo: a, hi: a + 1 }} }}"));
+    no(&format!("{range} fn make(a: u32) -> Range {{ Range {{ lo: a, hi: 5 }} }}"), "invariant of this value");
+    let option = "enum Option<T> { None, Some(T) } impl<T> Copy for Option<T> {} impl<T> Drop for Option<T> {}\n";
+    yes(&format!("{option} fn first(s: &[u8]) -> Option<u8> ensures {{ result is None ==> len(s) == 0, match result {{ Some(x) => x == s[0], None => true }} }} {{ if s.len() == 0 {{ Option::None }} else {{ Option::Some(s[0]) }} }}
+        fn or(o: Option<u8>, d: u8) -> u8 ensures {{ o is None ==> result == d }} {{ match o {{ Some(x) => x, None => d }} }}"));
+    yes(&format!("{option} fn bump(o: &mut Option<u8>) ensures {{ o.old is None ==> o.new is None }} {{ match o {{ Some(x) => {{ *x = 1; }} None => {{}} }} }}"));
+}
