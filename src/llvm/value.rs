@@ -258,7 +258,7 @@ impl Translator<'_> {
                         }
                         // A number that was borrowed in between.
                         None => {
-                            let Got::Word(v) = self.load(from, &ty) else { unreachable!() };
+                            let Got::Word(v) = self.load(from, &ty) else { return self.w.ret("void", None) };
                             self.w.ret(&words(&ty)[0].llvm(), Some(v));
                         }
                     },
@@ -319,16 +319,4 @@ impl Translator<'_> {
 
 fn is_zero(o: &Operand) -> bool {
     matches!(o, Operand::Int(0, _) | Operand::Bool(false))
-}
-
-/// Whether the parts can be written straight to a local, because none is read after the
-/// first is written. Words are all read before.
-pub fn builds_in_place(p: &Program, f: &Function, place: &Place, parts: &[Operand]) -> bool {
-    let apart = |o: &Operand| match o {
-        _ if !is_bulky(&p.operand_ty(f, o)) => true,
-        Operand::Copy(from) => from.local != place.local && from.proj.first() != Some(&Proj::Deref),
-        Operand::Move(l) => *l != place.local,
-        _ => true,
-    };
-    place.proj.is_empty() && parts.iter().all(apart)
 }

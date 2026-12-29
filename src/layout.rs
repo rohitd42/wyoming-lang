@@ -1,6 +1,6 @@
 //! Where the parts of a value are in memory. Both translations use this.
 
-use crate::mir::{Function, Local, Place, Program, Proj, Rvalue, Stmt, Ty};
+use crate::mir::{Function, Local, Operand, Place, Program, Proj, Rvalue, Stmt, Ty};
 use std::collections::BTreeSet;
 
 /// Larger frames could jump over the guard area at the end of the stack.
@@ -82,7 +82,7 @@ pub fn is_bulky(ty: &Ty) -> bool {
 pub fn homes(p: &Program, f: &Function) -> Vec<Home> {
     let borrowed = borrowed(f);
     let home = |(l, t): (Local, &Ty)| match t {
-        Ty::Unit => Home::Nothing,
+        Ty::Unit if !borrowed.contains(&l) => Home::Nothing,
         Ty::Ref(_, t) if matches!(**t, Ty::Slice(_)) => Home::Pair,
         t if is_bulky(t) || borrowed.contains(&l) => Home::Memory(p.layout(t).0),
         _ => Home::Word,
@@ -111,4 +111,16 @@ pub fn symbol(p: &Program, id: usize) -> String {
     }
     let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '.' }).collect();
     format!("{clean}.{id}")
+}
+
+/// Whether the parts can be written straight to a local, because none is read after the
+/// first is written. Words are all read before.
+pub fn builds_in_place(p: &Program, f: &Function, place: &Place, parts: &[Operand]) -> bool {
+    let apart = |o: &Operand| match o {
+        _ if !is_bulky(&p.operand_ty(f, o)) => true,
+        Operand::Copy(from) => from.local != place.local && from.proj.first() != Some(&Proj::Deref),
+        Operand::Move(l) => *l != place.local,
+        _ => true,
+    };
+    place.proj.is_empty() && parts.iter().all(apart)
 }

@@ -6,7 +6,7 @@
 mod tests;
 mod value;
 
-use crate::layout::{Home, homes, is_bulky, symbol};
+use crate::layout::{Home, builds_in_place, homes, is_bulky, symbol};
 use crate::mir::{End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
 use crate::ssa::{Value, Writer};
 use crate::syntax::{BinOp, UnOp};
@@ -271,8 +271,6 @@ impl Translator<'_> {
                 }
             }
             (_, Got::At(address)) => At { address, length: None, ty },
-            // It has no contents, so any address will do.
-            (_, Got::Nothing) => At { address: Value::Const("null".into()), length: None, ty },
             _ => unreachable!("this local is not in memory"),
         };
         for step in steps {
