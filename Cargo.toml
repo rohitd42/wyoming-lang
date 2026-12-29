@@ -1,0 +1,15 @@
+[package]
+name = "wyoming-lang"
+version = "0.1.0"
+edition = "2024"
+description = "A small systems language whose contracts are proven, down to the bytes of the executable"
+repository = "https://github.com/rohitd42/wyoming-lang"
+
+[lib]
+name = "wyoming"
+
+[[bin]]
+name = "wyo"
+path = "src/main.rs"
+
+[dependencies]

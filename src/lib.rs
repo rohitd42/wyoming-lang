@@ -1,0 +1,4 @@
+//! The Wyoming compiler and proof checker.
+
+pub mod logic;
+pub mod random;
