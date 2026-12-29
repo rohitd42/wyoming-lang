@@ -139,11 +139,11 @@ fn try_contract(p: &Program, specs: &Specs, id: usize, r: &mut Random, runs: usi
 
 #[test]
 fn examples_keep_their_contracts() {
-    let mut r = Random::new(5);
     let texts: Vec<_> = std::fs::read_dir("examples").unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wyo")).collect();
     assert!(texts.len() >= 3);
-    for path in texts {
-        logic::reset();
+    // Terms belong to one thread.
+    let one = |path: std::path::PathBuf| {
+        let mut r = Random::new(5);
         let m = module(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let mut specs = Specs::new(&m);
         specs.define_all(&mut |g| crate::prover::find(g, Duration::from_secs(5)).ok()).unwrap();
@@ -151,7 +151,8 @@ fn examples_keep_their_contracts() {
             let n = try_contract(&m.program, &specs, i, &mut r, 400);
             assert!(n >= 10, "only {n} runs of {} in {path:?}", f.name);
         }
-    }
+    };
+    std::thread::scope(|s| texts.into_iter().for_each(|t| drop(s.spawn(move || one(t)))));
 }
 
 /// An expression of the type with this name, over variables of the same type.
@@ -169,28 +170,17 @@ pub fn expression(r: &mut Random, depth: u32, vars: &[&str]) -> String {
     }
 }
 
-#[test]
-fn proofs_agree_with_runs_1() {
-    proofs_agree_with_runs(11);
+/// Each part is a test of its own, so that they run at the same time.
+macro_rules! parts {
+    ($f:ident: $($name:ident $seed:expr),+) => { $(#[test] fn $name() { $f($seed); })+ };
 }
-#[test]
-fn proofs_agree_with_runs_2() {
-    proofs_agree_with_runs(12);
-}
-#[test]
-fn proofs_agree_with_runs_3() {
-    proofs_agree_with_runs(13);
-}
-#[test]
-fn proofs_agree_with_runs_4() {
-    proofs_agree_with_runs(14);
-}
+parts!(proofs_agree_with_runs: runs_1 11, runs_2 12, runs_3 13, runs_4 14, runs_5 15, runs_6 16, runs_7 17, runs_8 18);
 
 /// What is proven about random programs has to be true.
 fn proofs_agree_with_runs(seed: u64) {
     let mut r = Random::new(seed);
     let (mut proven, mut refused) = (0, 0);
-    for round in 0..50 {
+    for round in 0..25 {
         let ty = ["u8", "i8", "u32", "i64"][r.below(4)];
         let limit = [3, 10, 50][r.below(3)];
         let low = if ty.starts_with('i') && r.below(2) == 0 { -limit } else { 0 };

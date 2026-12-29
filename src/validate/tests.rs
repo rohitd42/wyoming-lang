@@ -119,8 +119,8 @@ fn mistakes_are_found(seed: u64, hints: bool) {
     let p = &m.program;
     let main = p.functions.iter().position(|f| f.name == "main").unwrap();
     let codes: Vec<Code> = (0..p.functions.len()).map(|i| codegen::function(p, i).unwrap()).collect();
-    let (mut found, mut same) = (0, 0);
-    while found + same < 40 {
+    let mut cases = vec![];
+    while cases.len() < 40 {
         let id = r.below(codes.len());
         let mut codes = codes.clone();
         let regions = codes[id].regions.len();
@@ -143,16 +143,26 @@ fn mistakes_are_found(seed: u64, hints: bool) {
             what = format!("{what}, and {hint}");
         }
         let e = executable(&codes, main);
-        let result = pieces(p, &e, id).and_then(|all| all.iter().try_for_each(|t| judge(t, &fine(p), Duration::from_secs(2))));
-        if result.is_err() {
-            found += 1;
-            continue;
-        }
-        same += 1;
-        let (printed, _) = run(&format!("mistake{seed}"), &e.file);
-        assert_eq!(String::from_utf8_lossy(&printed), include_str!("../../tests/features.txt"), "{}: {what}", p.functions[id].name);
-        eprintln!("harmless in {}: {what}", p.functions[id].name);
+        cases.push((p.functions[id].name.clone(), pieces(p, &e, id), e.file, what));
     }
+    let fine = fine(p);
+    // Whether the check finds it. If not, the program still has to do the same.
+    let is_found = |k: usize| {
+        let (name, texts, file, what) = &cases[k];
+        if !texts.as_ref().is_ok_and(|all| all.iter().all(|t| judge(t, &fine, Duration::from_secs(2)).is_ok())) {
+            return true;
+        }
+        let (printed, _) = run(&format!("mistake{seed}.{k}"), file);
+        assert_eq!(String::from_utf8_lossy(&printed), include_str!("../../tests/features.txt"), "{name}: {what}");
+        eprintln!("harmless in {name}: {what}");
+        false
+    };
+    let found: usize = std::thread::scope(|s| {
+        let part = |n: usize| (n..cases.len()).step_by(4).filter(|k| is_found(*k)).count();
+        let parts: Vec<_> = (0..4).map(|n| s.spawn(move || part(n))).collect();
+        parts.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    let same = cases.len() - found;
     eprintln!("{found} found, {same} harmless");
     assert!(found >= 30);
 }
