@@ -132,3 +132,36 @@ fn constants_keep_their_type() {
     assert_eq!(lower("const N: u64 = 5; fn f() -> u8 { N }"), Err("expected u8, found u64".into()));
     assert_eq!(lower("const N: u64 = 5; const M: u64 = N + 1; fn f() -> i32 { let n = M; n }"), Err("expected i32, found u64".into()));
 }
+
+#[test]
+fn unsafe_code_is_marked() {
+    let lower = |text: &str| crate::driver::module(text).map(|_| ()).map_err(|e| e.text);
+    let ok = |text: &str| assert_eq!(lower(text), Ok(()));
+    ok("fn f(s: &[u8], i: usize) -> u8 { unsafe { *s.get_unchecked(i) } }");
+    ok("fn f(s: &mut [u8], i: usize) { unsafe { *s.get_unchecked_mut(i) = 5; } s[0] = 1; }");
+    ok("unsafe fn f(a: u8) -> u8 requires { a < 9 } { a.unchecked_add(1) } fn g() -> u8 { let a = unsafe { f(3) }; a }");
+    ok("struct S { a: u8 } impl S { unsafe fn f(&self) -> u8 { self.a } } fn g(s: &S) -> u8 { unsafe { s.f() } }");
+    ok("trait T { unsafe fn f(&self); } impl T for u8 { unsafe fn f(&self) {} }");
+    fails("fn f(s: &[u8], i: usize) -> u8 { *s.get_unchecked(i) }", "inside of 'unsafe");
+    fails("fn f(a: u8) -> u8 { a.unchecked_add(1) }", "inside of 'unsafe");
+    fails("fn f() { unreachable_unchecked() }", "inside of 'unsafe");
+    fails("unsafe fn f() {} fn g() { f(); }", "inside of 'unsafe");
+    fails("struct S { a: u8 } impl S { unsafe fn f(&self) {} } fn g(s: &S) { unsafe { } s.f(); }", "inside of 'unsafe");
+    fails("fn f(a: u8) { let g = || a.unchecked_add(1); }", "inside of 'unsafe");
+    // This would hide it from callers.
+    fails("trait T { fn f(&self); } impl T for u8 { unsafe fn f(&self) {} }", "another kind of 'f'");
+}
+#[test]
+fn async_code_is_waited_for() {
+    let ok = |text: &str| assert_eq!(crate::driver::module(text).map(|_| ()).map_err(|e| e.text), Ok(()));
+    ok("async fn f(a: u8) -> u8 { a } async fn g() -> u8 { let x = f(1).await; f(x).await } fn h() -> u8 { block_on(g()) }");
+    ok("struct S { a: u8 } impl S { async fn f(&self) -> u8 { self.a } } fn g(s: &S) -> u8 { block_on(s.f()) }");
+    fails("async fn f() {} async fn g() { f(); }", "nothing waits for 'f'");
+    fails("async fn f(a: u8) -> u8 { a } async fn g() -> u8 { f(f(1)).await }", "nothing waits for 'f'");
+    fails("async fn f() {} fn g() { f().await; }", "only async functions");
+    fails("fn f() {} async fn g() { f().await; }", "'f' is not async");
+    fails("fn f() {} fn g() { block_on(f()); }", "'f' is not async");
+    fails("async fn f() {} fn g() { let a = 5; block_on(a); }", "a call");
+    fails("async fn f() {} async fn g() { let c = || f().await; }", "only async functions");
+    fails("trait T { fn f(&self); } impl T for u8 { async fn f(&self) {} }", "another kind of 'f'");
+}

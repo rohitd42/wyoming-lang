@@ -179,3 +179,27 @@ fn floats_are_known_by_what_made_them() {
     no("fn f(a: f64) -> f64 { a + 1 }", "expected f64");
     no("fn f(a: f64) -> f64 { a % 2.0 }", "does not work on f64");
 }
+
+#[test]
+fn unsafe_code_has_to_be_right() {
+    for dialect in ["", "#![dialect(Rust)]\n"] {
+        let (yes, no) = (|t: &str| yes(&format!("{dialect}{t}")), |t: &str, why: &str| no(&format!("{dialect}{t}"), why));
+        yes("fn f(s: &[u8], i: usize) -> u8 requires { i < len(s) } ensures { result == s[i] } { unsafe { *s.get_unchecked(i) } }");
+        yes("fn f(s: &mut [u8]) requires { len(s.old) > 3 } ensures { s.new[2] == 7 } { unsafe { *s.get_unchecked_mut(2) = 7; } }");
+        yes("fn f(a: u8) -> u8 requires { a < 9 } ensures { result == a * 2 + 1 } { unsafe { a.unchecked_mul(2).unchecked_add(1) } }");
+        yes("fn f(a: u8) -> u8 requires { a < 3 } ensures { result == a } { if a < 3 { a } else { unsafe { unreachable_unchecked() } } }");
+        yes("unsafe fn f(a: u8) -> u8 requires { a > 0 } { a.unchecked_sub(1) } fn g() -> u8 { unsafe { f(4) } }");
+        no("fn f(s: &[u8], i: usize) -> u8 { unsafe { *s.get_unchecked(i) } }", "in bounds");
+        no("fn f(s: &mut [u8], i: usize) requires { i <= len(s.old) } { unsafe { *s.get_unchecked_mut(i) = 1; } }", "in bounds");
+        no("fn f(a: u8) -> u8 { unsafe { a.unchecked_add(1) } }", "overflow");
+        no("fn f(a: u8) { if a > 200 { unsafe { unreachable_unchecked() } } }", "does not get here");
+        no("unsafe fn f(a: u8) -> u8 requires { a > 0 } { a.unchecked_sub(1) } fn g(a: u8) -> u8 { unsafe { f(a) } }", "requires");
+    }
+}
+#[test]
+fn awaiting_is_calling() {
+    yes("#[total] async fn f(a: u8) -> u8 requires { a < 9 } ensures { result == a + 1 } { a + 1 }
+         #[total] async fn g() -> u8 ensures { result == 3 } { let a = f(1).await; f(a).await }
+         #[total] fn h() -> u8 ensures { result == 3 } { block_on(g()) }");
+    no("async fn f(a: u8) -> u8 requires { a < 9 } { a } async fn g() -> u8 { f(9).await }", "requires");
+}

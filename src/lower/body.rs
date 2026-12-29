@@ -20,6 +20,11 @@ pub(super) struct Cx<'a> {
     /// The names of each open block, and the locals that go away at its end.
     pub scopes: Vec<Open>,
     loops: Vec<LoopCx>,
+    /// Whether this is inside of `unsafe`, and inside of an async function.
+    pub is_unsafe: bool,
+    pub is_async: bool,
+    /// The next call is waited for.
+    pub awaited: bool,
 }
 
 pub(super) type Open = (Vec<(String, Named)>, Vec<Local>);
@@ -39,7 +44,7 @@ pub(super) fn lower_body(l: &mut Lowerer, job: &Job) -> Res<()> {
     let names = f.param_locals().map(|p| (f.locals[p].name.clone(), Named::Local(p))).collect();
     let params = f.param_locals().collect();
     let line = f.line;
-    let mut cx = Cx { l, f, id: job.id, guessed: HashMap::new(), sites: 0, subst: job.subst.clone(), cur: 0, line, dead: false, scopes: vec![(names, params)], loops: vec![] };
+    let mut cx = Cx { l, f, id: job.id, guessed: HashMap::new(), sites: 0, subst: job.subst.clone(), cur: 0, line, dead: false, scopes: vec![(names, params)], loops: vec![], is_unsafe: job.source.is_unsafe, is_async: job.source.is_async, awaited: false };
     cx.new_block();
     let ret = cx.f.locals[RESULT].ty.clone();
     let (value, ty) = cx.block(body, Some(&ret))?;

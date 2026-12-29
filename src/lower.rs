@@ -138,6 +138,9 @@ impl Lowerer {
     /// Everything that is not generic is checked whether or not somebody uses it.
     /// The order is that of the source, so that the same source gives the same program.
     fn start(&mut self) -> Res<()> {
+        if let Some(f) = self.functions.get("main").filter(|f| f.is_async || f.is_unsafe) {
+            return err(f.line, "'main' cannot be async or unsafe");
+        }
         let mut functions: Vec<_> = self.functions.values().cloned().collect();
         functions.sort_by_key(|f| (f.line, f.name.clone()));
         for f in functions.into_iter().filter(|f| f.generics.is_empty()) {
@@ -177,6 +180,9 @@ impl Lowerer {
             }
             if !f.contract.requires.is_empty() {
                 return err(f.line, "an implementation may not require more than its trait");
+            }
+            if (f.is_unsafe, f.is_async) != (w.is_unsafe, w.is_async) {
+                return err(f.line, format!("the trait has another kind of '{}'", w.name));
             }
             if w.promises.never_panics & !f.promises.never_panics || w.promises.total & !f.promises.total || f.promises.io & !w.promises.io {
                 return err(f.line, format!("the trait promises more about '{}'", w.name));

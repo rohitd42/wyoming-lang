@@ -32,8 +32,8 @@ pub(super) struct Parser {
 }
 
 const NOT_YET: [(&str, &str); 6] = [
-    ("async", "async functions"),
-    ("unsafe", "unsafe code"),
+    ("async", "async blocks"),
+    ("unsafe", "unsafe traits and implementations"),
     ("mod", "modules"),
     ("use", "modules"),
     ("static", "global variables"),
@@ -115,12 +115,16 @@ impl Parser {
         let promises = self.promises()?;
         self.eat_word("pub");
         let line = self.line();
+        let kind = self.function_kind();
+        if kind != (false, false) && !self.is_word("fn") {
+            return self.fail("'fn'");
+        }
         let word = self.name()?;
         if promises != Promises::default() && word != "fn" {
             return err(line, "only functions make promises");
         }
         Ok(match word.as_str() {
-            "fn" => Item::Function(Rc::new(self.function(line, promises)?)),
+            "fn" => Item::Function(Rc::new(self.function(line, promises, kind)?)),
             "spec" => {
                 self.word("fn")?;
                 let name = self.name()?;
@@ -190,20 +194,26 @@ impl Parser {
             let promises = self.promises()?;
             self.eat_word("pub");
             let line = self.line();
+            let kind = self.function_kind();
             self.word("fn")?;
-            out.push(Rc::new(self.function(line, promises)?));
+            out.push(Rc::new(self.function(line, promises, kind)?));
         }
         Ok(out)
     }
 
-    fn function(&mut self, line: u32, promises: Promises) -> Res<Function> {
+    /// Whether it is unsafe, and whether it is async.
+    fn function_kind(&mut self) -> (bool, bool) {
+        let is_async = self.eat_word("async");
+        (self.eat_word("unsafe"), is_async)
+    }
+    fn function(&mut self, line: u32, promises: Promises, (is_unsafe, is_async): (bool, bool)) -> Res<Function> {
         let name = self.name()?;
         let generics = self.generics()?;
         let params = self.params(true)?;
         let ret = if self.eat("->") { self.ty()? } else { TyExpr::Unit };
         let contract = self.contract()?;
         let body = if self.eat(";") { None } else { Some(self.block()?) };
-        Ok(Function { line, name, generics, params, ret, contract, promises, body })
+        Ok(Function { line, name, generics, params, ret, contract, promises, is_unsafe, is_async, body })
     }
 
     fn generics(&mut self) -> Res<Vec<Generic>> {

@@ -112,6 +112,9 @@ pub enum Kind {
     Assign(Sub, Sub),
     AssignOp(BinOp, Sub, Sub),
     Block(Block),
+    Unsafe(Block),
+    /// Waits for an async function, in another one or with `block_on`.
+    Await(Rc<Expr>),
     If(Sub, Block, Option<Sub>),
     While(Sub, LoopSpec, Block),
     Loop(LoopSpec, Block),
@@ -226,6 +229,9 @@ pub struct Function {
     pub ret: TyExpr,
     pub contract: Contract,
     pub promises: Promises,
+    /// Callers have to say `unsafe`, or `await`.
+    pub is_unsafe: bool,
+    pub is_async: bool,
     /// Missing in a trait.
     pub body: Option<Block>,
 }

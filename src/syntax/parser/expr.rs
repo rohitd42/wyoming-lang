@@ -135,7 +135,9 @@ impl Parser {
                     }
                     _ => self.name()?,
                 };
-                if self.eat("(") { Kind::Method(sub(e), name, self.arguments()?) } else { Kind::Field(sub(e), name) }
+                if name == "await" && !self.is("(") {
+                    Kind::Await(sub(e))
+                } else if self.eat("(") { Kind::Method(sub(e), name, self.arguments()?) } else { Kind::Field(sub(e), name) }
             } else if self.is("?") {
                 return err(line, "'?' is not supported yet");
             } else {
@@ -256,7 +258,7 @@ impl Parser {
                     let pattern = self.pattern()?;
                     self.expect("=>")?;
                     let body = self.expr()?;
-                    let is_block = matches!(body.kind, Kind::Block(_));
+                    let is_block = matches!(body.kind, Kind::Block(_) | Kind::Unsafe(_));
                     arms.push(Arm { line, pattern, body });
                     if !self.eat(",") && !is_block && !self.is("}") {
                         return self.fail("','");
@@ -269,6 +271,7 @@ impl Parser {
                 let empty = self.is(";") || self.is("}") || self.is(",");
                 Kind::Return(if empty { None } else { Some(sub(self.expr()?)) })
             }
+            "unsafe" => Kind::Unsafe(self.block()?),
             "break" => Kind::Break,
             "continue" => Kind::Continue,
             "forall" | "exists" => {
@@ -373,7 +376,7 @@ impl Parser {
                 continue;
             }
             // `if`, loops and blocks end a statement without a semicolon.
-            let block_like = self.is("{") || ["if", "while", "loop", "for", "match"].iter().any(|w| self.is_word(w));
+            let block_like = self.is("{") || ["if", "while", "loop", "for", "match", "unsafe"].iter().any(|w| self.is_word(w));
             let e = if block_like { self.primary()? } else { self.expr()? };
             if self.eat("}") {
                 out.last = Some(sub(e));

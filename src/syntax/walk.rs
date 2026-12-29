@@ -7,7 +7,7 @@ impl Expr {
     pub fn each_part(&self, f: &mut dyn FnMut(&Expr)) {
         match &self.kind {
             Kind::Int(..) | Kind::Float(..) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Path(..) | Kind::Break | Kind::Continue | Kind::Panic => {}
-            Kind::Field(a, _) | Kind::Unary(_, a) | Kind::Ref(_, a) | Kind::Cast(a, _) | Kind::Assert(a) | Kind::Print(a) | Kind::Read(a) | Kind::Is(a, _) => f(a),
+            Kind::Field(a, _) | Kind::Unary(_, a) | Kind::Ref(_, a) | Kind::Cast(a, _) | Kind::Assert(a) | Kind::Print(a) | Kind::Read(a) | Kind::Await(a) | Kind::Is(a, _) => f(a),
             Kind::Forall(_, _, a) | Kind::Exists(_, _, a) => f(a),
             Kind::Call(a, args) | Kind::Method(a, _, args) => {
                 f(a);
@@ -24,7 +24,7 @@ impl Expr {
             Kind::Return(a) => a.iter().for_each(|e| f(e)),
             Kind::Struct(_, _, fields) => fields.iter().for_each(|(_, e)| f(e)),
             Kind::Array(items) => items.iter().for_each(f),
-            Kind::Block(b) => b.each_part(f),
+            Kind::Block(b) | Kind::Unsafe(b) => b.each_part(f),
             Kind::If(c, yes, no) => {
                 f(c);
                 yes.each_part(f);

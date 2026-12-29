@@ -60,7 +60,7 @@ fn a_whole_file() {
 fn mistakes_come_with_a_line() {
     assert_eq!(fails("fn f() {\n let x = ;\n}"), "line 2: expected an expression, found ';'");
     assert_eq!(fails("fn f() {"), "line 1: expected an expression, found the end of the file");
-    assert_eq!(fails("async fn f() {}"), "line 1: async functions are not supported yet");
+    assert_eq!(fails("fn f() { async { } }"), "line 1: async blocks are not supported yet");
     assert_eq!(fails("fn f() { a < b < c }"), "line 1: comparisons cannot be chained");
     assert_eq!(fails("fn f(p: *u8) {}"), "line 1: raw pointers are not supported yet");
 }

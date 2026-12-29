@@ -19,6 +19,7 @@ type Found = (Rc<Impl>, Rc<Function>, Subst);
 impl Cx<'_> {
     pub fn call(&mut self, f: &Expr, args: &[Expr], want: Option<&Ty>) -> Res<Value> {
         let line = self.line;
+        let awaited = std::mem::take(&mut self.awaited);
         let args = args.iter().map(Arg::Expr);
         let Kind::Path(path, types) = &f.kind else { return self.fail("only a name can be called") };
         match path.as_slice() {
@@ -29,6 +30,12 @@ impl Cx<'_> {
                 let Some(f) = self.l.functions.get(name).cloned() else {
                     let args: Vec<&Expr> = args.map(|a| if let Arg::Expr(e) = a { e } else { unreachable!() }).collect();
                     match (name.as_str(), args.as_slice()) {
+                        ("block_on", [f]) => return self.wait_for(f, want),
+                        ("unreachable_unchecked", []) => {
+                            self.needs_unsafe(name)?;
+                            self.end(End::Unreachable);
+                            return Ok((Operand::Unit, Ty::Unit));
+                        }
                         ("drop", [x]) => return self.drop_value(x),
                         ("replace", [to, x]) => return self.replace(to, x),
                         _ => {}
@@ -37,6 +44,7 @@ impl Cx<'_> {
                     let why = if is_spec { " in the program; it only exists in proofs" } else { "" };
                     return self.fail(format!("unknown function '{name}'{why}"));
                 };
+                self.may_call(&f, awaited)?;
                 let mut found = self.explicit(&f, types)?;
                 let args = self.arguments(&f, args.collect(), &mut found, want)?;
                 let types: Vec<Ty> = f.generics.iter().map(|g| found[&g.name].clone()).collect();
@@ -65,6 +73,7 @@ impl Cx<'_> {
                 let Some((i, f, mut found)) = self.find_method(&own, name)? else {
                     return err(line, format!("{} has no function '{name}'", self.show(&own)));
                 };
+                self.may_call(&f, awaited)?;
                 found.extend(self.explicit(&f, types)?);
                 self.call_method(&i, &f, found, own, args.collect(), want)
             }
@@ -109,8 +118,10 @@ impl Cx<'_> {
 
     pub fn method_call(&mut self, x: &Expr, name: &str, args: &[Expr], want: Option<&Ty>) -> Res<Value> {
         let line = self.line;
+        let awaited = std::mem::take(&mut self.awaited);
+        let is_unchecked = name.starts_with("unchecked_");
         // Numbers without a type get theirs from the argument or the context.
-        if let Some(op) = name.strip_prefix("wrapping_").and_then(|n| [("add", BinOp::Add), ("sub", BinOp::Sub), ("mul", BinOp::Mul)].into_iter().find(|(m, _)| *m == n)) {
+        if let Some(op) = name.strip_prefix("wrapping_").or(name.strip_prefix("unchecked_")).and_then(|n| [("add", BinOp::Add), ("sub", BinOp::Sub), ("mul", BinOp::Mul)].into_iter().find(|(m, _)| *m == n)) {
             let [arg] = args else { return self.fail("this takes one argument") };
             // Methods look through references.
             let through = match &x.kind {
@@ -120,7 +131,26 @@ impl Cx<'_> {
             let inner = Expr { line: x.line, kind: Kind::Unary(UnOp::Deref, Rc::new(x.clone())) };
             let ((a, b), ty) = self.same_type(if through { &inner } else { x }, arg, want)?;
             let Ty::Int(_) = ty else { return self.fail("this only works on integers") };
+            if is_unchecked {
+                self.needs_unsafe(name)?;
+                // This faults if the result does not fit, so that has to be ruled out.
+                return Ok((Operand::Copy(self.temp(ty.clone(), Rvalue::Bin(op.1, a, b)).into()), ty));
+            }
             return Ok((Operand::Copy(self.temp(ty.clone(), Rvalue::Wrapping(op.1, a, b)).into()), ty));
+        }
+        if let ("get_unchecked" | "get_unchecked_mut", [i]) = (name, args) {
+            self.needs_unsafe(name)?;
+            let (place, ty) = self.element(x, i, false)?;
+            let mutable = name.ends_with("mut");
+            if mutable {
+                self.check_mutable(&place)?;
+            }
+            if ty.is_ref() {
+                return self.fail("references to references are not supported yet");
+            }
+            let ty = Ty::Ref(mutable, Rc::new(ty));
+            let t = self.temp(ty.clone(), Rvalue::Ref(mutable, place));
+            return Ok((self.used(t), ty));
         }
         let (place, ty) = self.dereferenced(x)?;
         self.line = line;
@@ -165,8 +195,33 @@ impl Cx<'_> {
         if f.params.first().is_none_or(|p| p.name != "self") {
             return self.fail(format!("'{name}' is not a method, call it with '::'"));
         }
+        self.may_call(&f, awaited)?;
         let args = [Arg::Place(place, ty.clone())].into_iter().chain(args.iter().map(Arg::Expr)).collect();
         self.call_method(&i, &f, found, ty, args, want)
+    }
+
+    fn needs_unsafe(&self, name: &str) -> Res<()> {
+        if self.is_unsafe { Ok(()) } else { self.fail(format!("'{name}' is unsafe, so it has to be inside of 'unsafe {{ }}'")) }
+    }
+    fn may_call(&self, f: &Function, awaited: bool) -> Res<()> {
+        if f.is_unsafe {
+            self.needs_unsafe(&f.name)?;
+        }
+        match (f.is_async, awaited) {
+            (true, false) => self.fail(format!("nothing waits for '{}', so it would not run; write '.await' behind the call", f.name)),
+            (false, true) => self.fail(format!("'{}' is not async, so there is nothing to wait for", f.name)),
+            _ => Ok(()),
+        }
+    }
+    /// An async function runs while it is waited for, and nothing else does meanwhile. So
+    /// this is a call.
+    pub fn wait_for(&mut self, f: &Expr, want: Option<&Ty>) -> Res<Value> {
+        if !matches!(f.kind, Kind::Call(..) | Kind::Method(..)) {
+            return self.fail("only a call of an async function can be waited for");
+        }
+        self.awaited = true;
+        let out = self.expr(f, want)?;
+        if std::mem::take(&mut self.awaited) { self.fail("only a call of an async function can be waited for") } else { Ok(out) }
     }
 
     /// A mutable reference for one call.
@@ -440,6 +495,8 @@ impl Cx<'_> {
             contract: c.contract.clone(),
             // Input and output have to be in a function that says so.
             promises: Promises { io: false, ..self.f.promises },
+            is_unsafe: false,
+            is_async: false,
             body: Some(body),
         };
         let function = self.l.instance(&name, Rc::new(f), subst, &[])?;

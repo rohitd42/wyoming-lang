@@ -132,6 +132,14 @@ impl Cx<'_> {
                 unit
             }
             Kind::Block(b) => self.block(b, want),
+            Kind::Unsafe(b) => {
+                let before = std::mem::replace(&mut self.is_unsafe, true);
+                let out = self.block(b, want);
+                self.is_unsafe = before;
+                out
+            }
+            Kind::Await(f) if self.is_async => self.wait_for(f, want),
+            Kind::Await(_) => self.fail("only async functions can 'await'; elsewhere there is 'block_on'"),
             Kind::If(c, yes, no) => {
                 let c = self.condition(c)?;
                 let mut out = Joined::new(self, if no.is_some() { want } else { Some(&Ty::Unit) });
@@ -346,18 +354,7 @@ impl Cx<'_> {
                 return Ok((p.then(Proj::Field(0, i as u32)), ty));
             }
             Kind::Index(a, i) => {
-                let (p, ty) = self.elements(a)?;
-                let (Ty::Array(of, _) | Ty::Slice(of)) = &ty else { return self.fail(format!("a {} has no elements", self.show(&ty))) };
-                let size = Ty::Int(USIZE);
-                let (i, ity) = self.expr(i, Some(&size))?;
-                let i = self.coerce(i, ity, &size)?;
-                let i = self.temp(size, Rvalue::Use(i));
-                if self.l.checked {
-                    let n = self.length(&p);
-                    let ok = self.temp(Ty::Bool, Rvalue::Bin(BinOp::Lt, Operand::Copy(i.into()), n));
-                    self.require(Operand::Copy(ok.into()));
-                }
-                return Ok((p.then(Proj::Index(i)), (**of).clone()));
+                return self.element(a, i, self.l.checked);
             }
             _ => {}
         }
@@ -366,6 +363,21 @@ impl Cx<'_> {
             return Ok((l.into(), ty));
         }
         Ok((self.temp(ty.clone(), Rvalue::Use(v)).into(), ty))
+    }
+    /// One element. If there is no test, it has to be proven that it is there.
+    pub fn element(&mut self, a: &Expr, i: &Expr, test: bool) -> Res<(Place, Ty)> {
+        let (p, ty) = self.elements(a)?;
+                let (Ty::Array(of, _) | Ty::Slice(of)) = &ty else { return self.fail(format!("a {} has no elements", self.show(&ty))) };
+                let size = Ty::Int(USIZE);
+                let (i, ity) = self.expr(i, Some(&size))?;
+                let i = self.coerce(i, ity, &size)?;
+                let i = self.temp(size, Rvalue::Use(i));
+                if test {
+                    let n = self.length(&p);
+                    let ok = self.temp(Ty::Bool, Rvalue::Bin(BinOp::Lt, Operand::Copy(i.into()), n));
+                    self.require(Operand::Copy(ok.into()));
+                }
+        Ok((p.then(Proj::Index(i)), (**of).clone()))
     }
 
     /// The same, but if it is a reference or a `Box` then what is there.
