@@ -3,6 +3,7 @@ use crate::codegen::{self, Code, Item, Target};
 use crate::driver::module;
 use crate::elf::{executable, tests::{compile, run}};
 use crate::random::Random;
+use crate::lift::Cell;
 use crate::x64::{Alu, Cond, Inst, Mem, RBP, RSP, Reg, Shift};
 
 #[test]
@@ -17,7 +18,11 @@ fn mistake(r: &mut Random, items: &mut [Item]) -> Option<String> {
     let k = r.below(items.len());
     let old = items[k].clone();
     let other = |r: &mut Random, x: Reg| Reg((x.0 + 1 + r.below(10) as u8) % 11);
-    let near = |r: &mut Random, m: Mem| Mem { plus: m.plus + [-8, -4, -1, 1, 4, 8][r.below(6)], ..m };
+    let near = |r: &mut Random, m: Mem| match m.index {
+        Some((i, scale)) if r.below(2) == 0 => Mem { index: Some((other(r, i), scale)), ..m },
+        Some((i, scale)) if r.below(2) == 0 => Mem { index: Some((i, if scale == 1 { 2 } else { scale / 2 })), ..m },
+        _ => Mem { plus: m.plus + [-8, -4, -1, 1, 4, 8][r.below(6)], ..m },
+    };
     items[k] = match old {
         Item::Call(Target::Function(f)) => Item::Call(if f > 0 { Target::Function(f - 1) } else { Target::Print }),
         Item::Call(Target::Panic) => Item::Call(Target::Print),
@@ -36,9 +41,19 @@ fn mistake(r: &mut Random, items: &mut [Item]) -> Option<String> {
                 _ => Inst::Store { to: near(r, to), from, size },
             },
             Inst::Address(a, m) => Inst::Address(a, near(r, m)),
-            Inst::Binary(op, a, b, true) => Inst::Binary(if op == Alu::Sub { Alu::Add } else { Alu::Sub }, a, b, true),
-            Inst::With(op, a, n, true) if a != RSP => Inst::With(op, a, n + 1, true),
-            Inst::Multiply(a, b, true) => Inst::Binary(Alu::Add, a, b, true),
+            Inst::Binary(op, a, b, wide) => match r.below(3) {
+                0 => Inst::Binary(if op == Alu::Sub { Alu::Add } else { Alu::Sub }, a, b, wide),
+                1 => Inst::Binary(op, a, other(r, b), wide),
+                _ => Inst::Binary(op, a, b, !wide),
+            },
+            Inst::With(op, a, n, wide) if a != RSP => match r.below(3) {
+                0 => Inst::With(op, a, n, !wide),
+                1 => Inst::With(op, other(r, a), n, wide),
+                _ => Inst::With(op, a, n + 1, wide),
+            },
+            Inst::Multiply(a, b, wide) => if r.below(2) == 0 { Inst::Multiply(a, b, !wide) } else { Inst::Binary(Alu::Add, a, b, wide) },
+            Inst::MultiplyBy(a, b, n, wide) => if r.below(2) == 0 { Inst::MultiplyBy(a, b, n, !wide) } else { Inst::MultiplyBy(a, b, n - 1, wide) },
+            Inst::ShiftBy(how, a, n) => Inst::ShiftBy(how, a, n % 63 + 1),
             Inst::Extend { to, from, size, signed } => Inst::Extend { to, from, size, signed: !signed },
             Inst::Shift(how, a) => Inst::Shift(if how == Shift::Left { Shift::Right } else { Shift::Left }, a),
             Inst::Sign { wide } => Inst::Sign { wide: !wide },
@@ -52,8 +67,42 @@ fn mistake(r: &mut Random, items: &mut [Item]) -> Option<String> {
     Some(format!("{old:?} became {:?}", items[k]))
 }
 
+/// Changes something that the check is only told. It must not make a mistake pass.
+fn wrong_hint(r: &mut Random, code: &mut Code) -> Option<String> {
+    let cuts = code.cuts.len();
+    let (k, l) = (r.below(cuts.max(1)), r.below(cuts.max(1)));
+    Some(match r.below(6) {
+        0 if cuts > 0 => format!("no cut at {:?}", code.cuts.remove(k).block),
+        1 if k != l => {
+            let block = code.cuts[k].block;
+            code.cuts[k].block = code.cuts[l].block;
+            code.cuts[l].block = block;
+            format!("cuts {k} and {l} swapped")
+        }
+        2 if cuts > 0 && !code.cuts[k].words.is_empty() => {
+            let words = &mut code.cuts[k].words;
+            let (i, j) = (r.below(words.len()), r.below(words.len()));
+            words[i].1 = if i == j { Cell::Register(Reg(r.below(16) as u8)) } else { words[j].1 };
+            format!("word {i} at cut {k} is in {:?}", words[i].1)
+        }
+        3 if cuts > 0 && !code.cuts[k].before.is_empty() => {
+            let before = &mut code.cuts[k].before;
+            let i = r.below(before.len());
+            before[i].1 = before[r.below(before.len())].1;
+            format!("register {i} of the caller at cut {k} is in {:?}", before[i].1)
+        }
+        4 if code.owners.len() > 1 => {
+            let (i, j) = (r.below(code.owners.len()), r.below(code.owners.len()));
+            code.owners[i].1 = code.owners[j].1;
+            format!("{i} owns the region of {j}")
+        }
+        5 if !code.owners.is_empty() => format!("{:?} is gone", code.owners.pop()),
+        _ => return None,
+    })
+}
+
 /// No mistake may pass that makes the program print something else.
-fn mistakes_are_found(seed: u64) {
+fn mistakes_are_found(seed: u64, hints: bool) {
     let mut r = Random::new(seed);
     let m = module(include_str!("../../tests/features.wyo")).unwrap();
     let p = &m.program;
@@ -77,7 +126,11 @@ fn mistakes_are_found(seed: u64) {
         } else {
             mistake(&mut r, &mut codes[id].items)
         };
-        let Some(what) = what.filter(|_| id != main) else { continue };
+        let Some(mut what) = what.filter(|_| id != main) else { continue };
+        if hints {
+            let Some(hint) = wrong_hint(&mut r, &mut codes[id]) else { continue };
+            what = format!("{what}, and {hint}");
+        }
         let e = executable(&codes, main);
         let result = pieces(p, &e, id).and_then(|all| all.iter().try_for_each(|t| judge(t, &fine(p), Duration::from_secs(2))));
         if result.is_err() {
@@ -94,15 +147,23 @@ fn mistakes_are_found(seed: u64) {
 }
 #[test]
 fn mistakes_are_found_1() {
-    mistakes_are_found(1);
+    mistakes_are_found(1, false);
 }
 #[test]
 fn mistakes_are_found_2() {
-    mistakes_are_found(2);
+    mistakes_are_found(2, false);
 }
 #[test]
 fn mistakes_are_found_3() {
-    mistakes_are_found(3);
+    mistakes_are_found(3, false);
+}
+#[test]
+fn wrong_hints_hide_no_mistakes_1() {
+    mistakes_are_found(4, true);
+}
+#[test]
+fn wrong_hints_hide_no_mistakes_2() {
+    mistakes_are_found(5, true);
 }
 
 #[track_caller]
