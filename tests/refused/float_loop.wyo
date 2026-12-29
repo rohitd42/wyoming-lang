@@ -1,0 +1,3 @@
+// refused: cannot prove
+#[total] fn f(x: f64) { let mut a = x; let mut n = 5i64; while a > 1.0 decreases { n } { a = a / 2.0; n -= 1; } }
+fn main() { f(8.0); }

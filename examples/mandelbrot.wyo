@@ -1,0 +1,45 @@
+// Draws the Mandelbrot set.
+
+const MOST: u32 = 90;
+
+/// How many steps it takes to leave the circle, up to `MOST`.
+#[total]
+fn steps(x: f64, y: f64) -> u32
+    ensures { result <= MOST }
+{
+    let mut a = 0.0;
+    let mut b = 0.0;
+    for i in 0..MOST {
+        let next = a * a - b * b + x;
+        b = 2.0 * a * b + y;
+        a = next;
+        // Not a number is not inside either.
+        if !(a * a + b * b <= 4.0) {
+            return i;
+        }
+    }
+    MOST
+}
+
+#[io]
+#[total]
+fn row(y: f64)
+    ensures { len(output.new) == len(output.old) + 61 }
+{
+    let shades = " .:-=+*%#@";
+    let mut line = [b' '; 61];
+    for k in 0..60usize {
+        let n = steps((k as f64) / 20.0 - 2.1, y);
+        line[k] = shades[(n / 10) as usize];
+    }
+    line[60] = b'\n';
+    print!(&line);
+}
+
+#[io]
+#[total]
+fn main() {
+    for k in 0..23i32 {
+        row(((k - 11) as f64) / 9.0);
+    }
+}

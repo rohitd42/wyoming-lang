@@ -1,0 +1,3 @@
+// refused: cannot prove
+#[total] fn f(a: f64) -> bool ensures { result } { a == a }
+fn main() { f(1.0); }

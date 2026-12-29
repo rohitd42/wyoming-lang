@@ -119,7 +119,7 @@ with exit code 71. The proofs rule out neither.
 
 Programs that use these are refused, never accepted with a weaker meaning:
 
-- `unsafe`, threads, `async`, floats and modules
+- `unsafe`, threads, `async` and modules
 - references on the heap, and types like `Rc` that share what they hold
 - mutable references inside structs or enums, references to references, and names for
   lifetimes: what a function returns borrows all that its arguments borrow
@@ -127,6 +127,7 @@ Programs that use these are refused, never accepted with a weaker meaning:
 - closures that capture values that are not `Copy`
 - code that runs on drop
 
+Nothing is known about the results of operations on floats, not even that `a + b == b + a`.
 The prover handles linear arithmetic well and other arithmetic badly. It often needs a
 lemma or an `assert` on the way.
 

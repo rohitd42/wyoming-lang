@@ -1,0 +1,3 @@
+// refused: cannot prove
+#[never_panics] fn f(s: &[u8], x: f64) -> u8 requires { len(s) == 9 } { s[x as usize] }
+fn main() { f(&[0u8; 9], 1.0); }

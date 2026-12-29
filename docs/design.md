@@ -63,20 +63,22 @@ signal.
    the owner leads there, and it is used up when the memory is freed, so 1 covers this as
    well. Values are finite: a type without a finite value is refused. So `height` is a
    number, and recursion over what is inside of a value ends.
-5. *Proofs.* A proof is a list of steps that change a set of facts, and ends when they
+5. *Floats.* To the logic, each operation on floats is a function that nothing is known about,
+   except for the range of its result. Going from one to an integer or back is one as well.
+6. *Proofs.* A proof is a list of steps that change a set of facts, and ends when they
    contain `false`. The kernel carries out each step itself.
-6. *Contracts hold together.* That a function keeps its contract may rest on the contracts
+7. *Contracts hold together.* That a function keeps its contract may rest on the contracts
    of those it calls, also of itself. For a run that returns, this follows by induction on
    its length. For `#[total]` functions, what is in `decreases` gets smaller with each
    round and each recursive call.
-7. *Machine code.* Next section.
+8. *Machine code.* Next section.
 
 ## From MIR to bytes
 
 The code generator is not trusted. After the executable is put together, `lift` reads it
 back as Linux would load it, decodes each function, and says in LLVM IR what it does.
-Then this is proven to equal `llvm`'s translation of the MIR, for all inputs. This is translation validation: the claim is about this executable, not about the
-compiler.
+Then this is proven to equal `llvm`'s translation of the MIR, for all inputs. This is
+translation validation: the claim is about this executable, not about the compiler.
 
 - Functions are cut into pieces where paths meet and after calls (`pieces`). A piece ends by
   calling the one that comes next, so a loop is a function that calls itself. If every
@@ -93,6 +95,10 @@ compiler.
 - Memory is handed out by the runtime, which both sides call in the same order with the same
   sizes. That blocks do not overlap is not proven, but part of what the runtime is trusted
   for.
+- A float is a word with its bits everywhere but inside of an operation. Each operation is
+  a fixed row of instructions (`x64/float`), which the decoder knows as a whole. LLVM leaves
+  open which NaN comes out and x86-64 does not, so for the comparison an operation is some
+  function of its operands, in their order. That the row computes this function is trusted.
 - Addresses in memory are numbers. A number may be used as an address, and then the two
   rules above decide whether that is fine.
 - Conventions, such as that a `u8` fills its register with zeros, are not assumed. The
@@ -113,6 +119,7 @@ compiler.
 | MIR to LLVM IR | the interpreter, after compiling with clang |
 | handing out memory | the interpreter, on programs that make and free blocks of many sizes, and with little memory |
 | encoding | objdump, for every instruction with every register |
+| operations on floats | the processor against the interpreter, bit for bit, on random and special numbers |
 | machine code to LLVM IR | executables with one instruction or hint changed: if the change passes, the output has to stay the same |
 | all of it | the output of examples, in the interpreter and natively |
 

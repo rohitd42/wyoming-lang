@@ -1,0 +1,3 @@
+// refused: expected
+fn f(a: f64) ensures { a * 2.0 == 2 } { }
+fn main() { f(1.0); }

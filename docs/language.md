@@ -5,7 +5,7 @@ what differs.
 
 ## Code
 
-- **Types:** `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `bool`, `()`, arrays `[T; n]`,
+- **Types:** `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `f32`, `f64`, `bool`, `()`, arrays `[T; n]`,
   slices `&[T]` and `&mut [T]`, `&T`, `&mut T`, structs with named fields, enums, and
   generics over types. `Box<T>` and `Vec<T>` are on the heap.
 - **Statements:** `let`, assignment, `if`, `match`, `while`, `for i in a..b`, `loop`,
@@ -112,6 +112,29 @@ fn first() -> u8
 ```
 
 [upper.wyo](../examples/upper.wyo) proves something about all of its input.
+
+## Floats
+
+`f32` and `f64` work as in Rust, with `+ - * /`, comparisons, `as`, `sqrt`, `abs`, `is_nan`,
+`to_bits` and `f64::from_bits`. Converting to an integer gives the closest one that fits, and
+0 for a NaN.
+
+In contracts, the same operations mean what the program computes, down to the last bit. The
+proofs know nothing else about them: no rounding errors, and no laws. `a == b` in a contract
+says that two floats have the same bits, and `float_eq(a, b)` is the `==` of the program,
+which is false for a NaN and true for `0.0` and `-0.0`.
+
+```rust
+#[total]
+fn share(part: f64, all: f64) -> f64
+    ensures { all > 0.0 ==> result == part / all, !(all > 0.0) ==> result == 0.0 }
+{
+    if all > 0.0 { part / all } else { 0.0 }
+}
+```
+
+What is proven around floats is everything else: that an index made from one is checked, that
+a loop ends, how long a result is. [mandelbrot.wyo](../examples/mandelbrot.wyo) does that.
 
 ## The heap
 

@@ -1,0 +1,3 @@
+// refused: cannot prove
+fn f(a: f64) -> f64 ensures { result == (a as f32) as f64 } { a }
+fn main() { f(1.0); }
