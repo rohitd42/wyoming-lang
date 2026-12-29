@@ -140,6 +140,7 @@ lemma or an `assert` on the way.
 The executables keep numbers in registers, and were between 1.1 and 4.5 times as fast as
 those of `rustc -O0` on four small benchmarks. Against `rustc -O2` they were between just as
 fast and 12 times slower: nothing is inlined, and no loop works on several elements at once.
+A loop on floats was as fast as with `-O0` and 2.4 times slower than with `-O2`.
 
 ## Comparing with Rust
 
