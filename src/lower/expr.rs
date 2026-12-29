@@ -15,7 +15,7 @@ fn is_simple(e: &Expr) -> bool {
         _ => false,
     }
 }
-fn is_literal(e: &Expr) -> bool {
+pub fn is_literal(e: &Expr) -> bool {
     match &e.kind {
         Kind::Int(_, None) => true,
         Kind::Unary(UnOp::Neg | UnOp::Not, a) => is_literal(a),
@@ -89,6 +89,9 @@ impl Cx<'_> {
                 let (value, ty) = self.expr(value, hint.as_ref())?;
                 let value = self.settled(value, &ty, to);
                 let (place, want) = self.writable(to)?;
+                if want != ty {
+                    self.guess_again(&Operand::Copy(place.clone()), &ty);
+                }
                 let value = self.coerce(value, ty, &want)?;
                 self.assign(place, Rvalue::Use(value));
                 unit
@@ -99,7 +102,11 @@ impl Cx<'_> {
                 let value = self.settled(value, &ty, to);
                 let (place, want) = self.writable(to)?;
                 let Ty::Int(int) = want else { return self.fail("this only works on integers") };
-                let value = if matches!(op, BinOp::Shl | BinOp::Shr) { value } else { self.coerce(value, ty, &want)? };
+                let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+                if want != ty && !shift {
+                    self.guess_again(&Operand::Copy(place.clone()), &ty);
+                }
+                let value = if shift { value } else { self.coerce(value, ty, &want)? };
                 let (r, _) = self.arithmetic(*op, Operand::Copy(place.clone()), value, int)?;
                 self.assign(place, Rvalue::Use(r));
                 unit
@@ -373,6 +380,9 @@ impl Cx<'_> {
         let (x, ty) = self.expr(a, want)?;
         let x = self.settled(x, &ty, b);
         let (y, other) = self.expr(b, Some(&ty))?;
+        if other != ty {
+            self.guess_again(&x, &other);
+        }
         let y = self.coerce(y, other, &ty)?;
         Ok(((x, y), ty))
     }
@@ -459,6 +469,7 @@ impl Cx<'_> {
                 return Ok(self.used(t));
             }
         }
+        self.guess_again(&v, want);
         self.fail(format!("expected {}, found {}", self.show(want), self.show(&ty)))
     }
 }

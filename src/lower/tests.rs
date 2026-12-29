@@ -27,6 +27,12 @@ const OPTION: &str = "enum Option<T> { None, Some(T) } impl<T> Copy for Option<T
 fn literals_take_the_type_they_need() {
     shows("fn f(a: u8) -> bool { 1 + a < 2 }", "f", &["Add(1u8, _1)", "Lt(_2, 2u8)"]);
     shows("fn f() -> u64 { let x = 5; 7 }", "f", &["_1 = 5i32", "_0 = 7u64"]);
+    // As in Rust, a variable may get its type from a later use.
+    shows("fn f() -> usize { let mut n = 0; n += 1; n }", "f", &["_1 = 0usize"]);
+    shows("fn g(x: &mut u8) {} fn f() { let mut n = 0; g(&mut n); }", "f", &["_1 = 0u8"]);
+    shows("fn f(s: &[u8]) { for i in 0..3 { let m = i + 1; let x = s[m]; } }", "f", &["3usize"]);
+    shows("fn f(s: &[u8]) { let mut n = 0; while n < s.len() { n = s.len(); } }", "f", &["_2 = 0usize"]);
+    fails("fn f(a: u8, b: u16) { let mut n = 0; n = a; n = b; }", "expected u8, found u16");
     fails("fn f() -> u8 { 256 }", "256 does not fit into u8");
     fails("fn f(a: u8, b: u16) -> u8 { a + b }", "expected u8, found u16");
 }

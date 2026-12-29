@@ -42,6 +42,11 @@ struct Lowerer {
     closures: HashMap<u32, usize>,
     used: HashSet<String>,
     ghosts: u32,
+    /// Types of variables that start as a plain number, found by looking at their use.
+    /// The key is the function and the how manieth such variable it is.
+    guesses: HashMap<(usize, usize), IntTy>,
+    /// A guess was added, so the function has to be lowered again.
+    retry: bool,
 }
 
 /// A function body that still has to be lowered.
@@ -64,11 +69,17 @@ pub fn lower(file: &File) -> Res<Module> {
         closures: HashMap::new(),
         used: HashSet::new(),
         ghosts: 0,
+        guesses: HashMap::new(),
+        retry: false,
     };
     l.collect(file)?;
     l.start()?;
     while let Some(job) = l.queue.pop() {
-        body::lower_body(&mut l, job)?;
+        while let Err(e) = body::lower_body(&mut l, &job) {
+            if !std::mem::take(&mut l.retry) {
+                return Err(e);
+            }
+        }
     }
     for f in l.functions.values().filter(|f| !l.used.contains(&f.name)) {
         l.module.unused.push((f.line, f.name.clone()));

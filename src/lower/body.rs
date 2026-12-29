@@ -1,13 +1,18 @@
 //! Blocks, statements and control flow.
 
+use super::expr::is_literal;
 use super::*;
-use crate::mir::{Block, End, Function, Local, Loop, Named, Operand, Place, RESULT, Rvalue, Scope, Spec, Stmt, USIZE};
+use crate::mir::{Block, End, Function, I32, Local, Loop, Named, Operand, Place, RESULT, Rvalue, Scope, Spec, Stmt, USIZE};
 use crate::syntax::{self, BinOp, LoopSpec, ProofStmt};
 
 pub(super) struct Cx<'a> {
     pub l: &'a mut Lowerer,
     pub f: Function,
     pub subst: Subst,
+    id: usize,
+    /// Locals whose type is only a guess, with the number of the variable it began with.
+    guessed: HashMap<Local, usize>,
+    sites: usize,
     cur: usize,
     pub line: u32,
     /// Control cannot reach the current block.
@@ -26,13 +31,13 @@ struct LoopCx {
     scopes: usize,
 }
 
-pub(super) fn lower_body(l: &mut Lowerer, job: Job) -> Res<()> {
+pub(super) fn lower_body(l: &mut Lowerer, job: &Job) -> Res<()> {
     let f = l.module.program.functions[job.id].clone();
     let Some(body) = &job.source.body else { return err(f.line, "this function needs a body") };
     let names = f.param_locals().map(|p| (f.locals[p].name.clone(), Named::Local(p))).collect();
     let params = f.param_locals().collect();
     let line = f.line;
-    let mut cx = Cx { l, f, subst: job.subst, cur: 0, line, dead: false, scopes: vec![(names, params)], loops: vec![] };
+    let mut cx = Cx { l, f, id: job.id, guessed: HashMap::new(), sites: 0, subst: job.subst.clone(), cur: 0, line, dead: false, scopes: vec![(names, params)], loops: vec![] };
     cx.new_block();
     let ret = cx.f.locals[RESULT].ty.clone();
     let (value, ty) = cx.block(body, Some(&ret))?;
@@ -115,9 +120,32 @@ impl Cx<'_> {
     }
     /// A new unnamed local with this value.
     pub fn temp(&mut self, ty: Ty, value: Rvalue) -> Local {
-        let t = self.local("", ty, true);
+        let from = parts(&value).find_map(|l| self.guessed.get(&l).copied());
+        let t = self.local("", ty.clone(), true);
+        if let Some(site) = from.filter(|_| ty.target() == &Ty::Int(I32)) {
+            self.guessed.insert(t, site);
+        }
         self.assign(t, value);
         t
+    }
+    /// The type for a variable that starts as a plain number, if an earlier attempt
+    /// found one, and otherwise the number of the guess.
+    fn guess(&mut self) -> (Option<Ty>, usize) {
+        self.sites += 1;
+        (self.l.guesses.get(&(self.id, self.sites)).map(|t| Ty::Int(*t)), self.sites)
+    }
+    /// If the type of a value is a guess, makes a better one for the next attempt.
+    pub fn guess_again(&mut self, v: &Operand, need: &Ty) {
+        let root = match v {
+            Operand::Copy(p) => p.local,
+            Operand::Move(l) => *l,
+            _ => return,
+        };
+        if let (Some(&site), Ty::Int(t)) = (self.guessed.get(&root), need.target())
+            && self.l.guesses.insert((self.id, site), *t).is_none()
+        {
+            self.l.retry = true;
+        }
     }
     /// How to use the value of an unnamed local.
     pub fn used(&self, t: Local) -> Operand {
@@ -191,7 +219,7 @@ impl Cx<'_> {
                 self.line = *line;
                 self.check_name(name)?;
                 let subst = self.subst.clone();
-                let want = ty.as_ref().map(|t| self.l.ty(*line, t, &subst)).transpose()?;
+                let mut want = ty.as_ref().map(|t| self.l.ty(*line, t, &subst)).transpose()?;
                 let Some(init) = init else {
                     let Some(ty) = want else { return self.fail(format!("'{name}' needs a type or a value")) };
                     // It gets its value later, by an assignment.
@@ -199,6 +227,12 @@ impl Cx<'_> {
                     self.bind(name, Named::Local(l));
                     return Ok(());
                 };
+                let mut site = None;
+                if want.is_none() && is_literal(init) {
+                    let (ty, n) = self.guess();
+                    site = Some(n).filter(|_| ty.is_none());
+                    want = ty;
+                }
                 let (value, mut ty) = self.expr(init, want.as_ref())?;
                 let value = match want {
                     Some(want) => {
@@ -209,7 +243,11 @@ impl Cx<'_> {
                     None => value,
                 };
                 self.line = *line;
+                let site = site.or_else(|| operand_local(&value).and_then(|l| self.guessed.get(&l).copied()));
                 let l = self.local(name, ty, *mutable);
+                if let Some(site) = site.filter(|_| self.f.locals[l].ty.target() == &Ty::Int(I32)) {
+                    self.guessed.insert(l, site);
+                }
                 self.assign(l, Rvalue::Use(value));
                 self.bind(name, Named::Local(l));
             }
@@ -323,11 +361,22 @@ impl Cx<'_> {
             return err(d.line, "a 'for' loop ends anyway");
         }
         self.open();
-        let ((a, b), ty) = self.same_type(from, to, None)?;
+        let mut site = None;
+        let mut want = None;
+        if is_literal(from) && is_literal(to) {
+            let (ty, n) = self.guess();
+            site = Some(n).filter(|_| ty.is_none());
+            want = ty;
+        }
+        let ((a, b), ty) = self.same_type(from, to, want.as_ref())?;
+        let site = site.or_else(|| [&a, &b].into_iter().filter_map(operand_local).find_map(|l| self.guessed.get(&l).copied()));
         let Ty::Int(int) = ty else { return self.fail("'for' counts from one integer to another") };
         let start = self.temp(ty.clone(), Rvalue::Use(a));
         let stop = self.temp(ty.clone(), Rvalue::Use(b));
         let i = self.local(name, ty, false);
+        if let Some(site) = site {
+            self.guessed.insert(i, site);
+        }
         let copy = |l: Local| Operand::Copy(l.into());
         self.assign(i, Rvalue::Use(copy(start)));
         self.bind(name, Named::Local(i));
@@ -362,4 +411,22 @@ impl Cx<'_> {
             _ => Operand::Copy(self.temp(Ty::Int(USIZE), Rvalue::Len(of.clone())).into()),
         }
     }
+}
+
+fn operand_local(o: &Operand) -> Option<Local> {
+    match o {
+        Operand::Copy(p) => Some(p.local),
+        Operand::Move(l) => Some(*l),
+        _ => None,
+    }
+}
+/// The locals whose type this value shares.
+fn parts(r: &Rvalue) -> impl Iterator<Item = Local> {
+    let (a, b) = match r {
+        Rvalue::Use(a) | Rvalue::Un(_, a) => (operand_local(a), None),
+        Rvalue::Bin(_, a, b) | Rvalue::Wrapping(_, a, b) => (operand_local(a), operand_local(b)),
+        Rvalue::Ref(_, p) => (Some(p.local), None),
+        _ => (None, None),
+    };
+    a.into_iter().chain(b)
 }
