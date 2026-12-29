@@ -1,0 +1,3 @@
+// refused: was given away
+#[total] fn f(v: Vec<u8>) { drop(v); }
+fn main() { let v: Vec<u8> = Vec::new(); let h = spawn(f, v); drop(v); h.join(); }

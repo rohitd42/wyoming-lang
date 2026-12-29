@@ -152,6 +152,42 @@ fn main() {
 }
 ```
 
+## Threads
+
+`spawn(f, x)` runs `f(x)` in a thread of its own and gives a `Thread<T>`. `join` waits for the
+result. In contracts a thread is what it will give, so nothing is lost compared to a call:
+
+```rust
+#[total]
+fn square(n: u32) -> u64
+    ensures { result == n * n }
+{
+    (n as u64) * (n as u64)
+}
+
+#[total]
+fn squares(a: u32, b: u32) -> u64
+    requires { a <= 1000, b <= 1000 }
+    ensures { result == a * a + b * b }
+{
+    let thread = spawn(square, a);
+    let own = square(b);
+    own + thread.join()
+}
+```
+
+That is right because nobody can tell when `f` runs:
+
+- `f` is `#[total]`, so it ends and does not panic.
+- It does no input or output.
+- What it gets and gives holds no references. What `x` owns belongs to the thread alone, as
+  the caller cannot use a value that it gave away.
+
+A `Thread` has to be used up, so every one is waited for, unless the program panics first.
+Functions for threads take one value and are not generic. If Linux cannot start another
+thread, `f` runs right away in the one that asked. [threads.wyo](../examples/threads.wyo) adds
+up two lists at the same time.
+
 ## Input and output
 
 `print!(bytes)` writes bytes. `read!(room)` waits for input, puts it at the start of a

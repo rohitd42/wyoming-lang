@@ -9,7 +9,7 @@ use std::process::Command;
 
 pub fn compile(p: &Program) -> Executable {
     let codes: Vec<Code> = (0..p.functions.len()).map(|i| codegen::function(p, i).unwrap()).collect();
-    executable(&codes, p.functions.iter().position(|f| f.name == "main").unwrap())
+    executable(p, &codes, p.functions.iter().position(|f| f.name == "main").unwrap())
 }
 
 /// Runs a finished file. Gives what it printed and its exit code.
@@ -213,4 +213,90 @@ fn floats_are_the_same_down_to_the_bits() {
                 for i in 0..160usize {{ one(i, {f}::from_bits(a[i]), {f}::from_bits(b[i]), n[i]); }}
             }}", list(&mut r), list(&mut r), numbers.join(", ")));
     }
+}
+
+/// Threads that all take and give back memory, also what others have made. The sums would
+/// differ if any two shared a block, and the program would hang if a lock stayed locked.
+const BUSY: &str = "
+    fn next(seed: &mut u64) -> u64 { *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); *seed >> 33 }
+    fn sum(all: &[Vec<u64>]) -> u64 {
+        let mut total = 0u64;
+        for i in 0..all.len() { for j in 0..all[i].len() { total = total.wrapping_mul(31).wrapping_add(all[i][j]); } }
+        total
+    }
+    #[total]
+    fn busy(work: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+        let mut all = work;
+        let mut seed = sum(&all);
+        for round in 0..300u32 {
+            let what = next(&mut seed) % 4;
+            if what == 0 && all.len() > 0 {
+                drop(all.remove_last());
+            } else {
+                let mut v: Vec<u64> = Vec::new();
+                for k in 0..next(&mut seed) % 40 { v.push(seed ^ k); }
+                all.push(v);
+                let b = Box::new(seed);
+                seed ^= *b;
+                seed = seed.wrapping_add(round as u64);
+                drop(b);
+            }
+        }
+        let mut v: Vec<u64> = Vec::new();
+        v.push(sum(&all));
+        all.push(v);
+        all
+    }
+    #[io]
+    fn main() {
+        let mut threads: Vec<Thread<Vec<Vec<u64>>>> = Vec::new();
+        for i in 0..12u64 { let mut v: Vec<u64> = Vec::new(); v.push(i); let mut w: Vec<Vec<u64>> = Vec::new(); w.push(v); threads.push(spawn(busy, w)); }
+        for round in 0..3u32 {
+            let mut more: Vec<Thread<Vec<Vec<u64>>>> = Vec::new();
+            while threads.len() > 0 { let v = threads.remove_last().join(); show((sum(&v) >> 1) as i64); more.push(spawn(busy, v)); }
+            drop(replace(&mut threads, more));
+        }
+        while threads.len() > 0 { let mut v = threads.remove_last().join(); while v.len() > 0 { drop(v.remove_last()); } drop(v); }
+        drop(threads);
+    }";
+fn busy() -> String {
+    let features = include_str!("../../tests/features.wyo");
+    let show = &features[features.find("#[io]\nfn digits").unwrap()..features.find("fn swap").unwrap()];
+    format!("#![dialect(Rust)]\n{show}{BUSY}")
+}
+#[test]
+fn threads_do_not_disturb_each_other() {
+    let meant = agrees("busy", &busy());
+    let file = compile(&module(&busy()).unwrap().program).file;
+    // Not all of them at once, so that threads also really run at the same time.
+    for k in 0..40 {
+        assert_eq!(run(&format!("busy{}", k % 4), &file), (meant.clone(), Some(0)), "run {k}");
+    }
+}
+/// Runs the program in a shell, after this command.
+fn run_after(name: &str, command: &str, text: &str) -> (String, Option<i32>) {
+    let file = compile(&module(text).unwrap().program).file;
+    run(name, &file);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tests").join(name);
+    let out = Command::new("sh").args(["-c", &format!("{command} \"$0\"")]).arg(&path).output().unwrap();
+    (String::from_utf8_lossy(&out.stdout).into_owned(), out.status.code())
+}
+/// If Linux gives no threads, calls do the same.
+#[test]
+fn programs_do_not_need_threads() {
+    let meant = String::from_utf8(agrees("alone", &busy())).unwrap();
+    assert_eq!(run_after("without", "prlimit --nproc=1", &busy()), (meant, Some(0)));
+}
+/// It hits the guard, and not what belongs to someone else.
+#[test]
+fn a_thread_without_stack_ends_the_program() {
+    let text = "#![dialect(Rust)]
+        #[total] fn deep(n: u64) -> u64 { let a = [n; 30000]; if n == 0 { 0 } else { deep(n - 1).wrapping_add(a[7]) } }
+        #[io] fn main() { let mut all: Vec<Thread<u64>> = Vec::new(); for i in 0..8u64 { all.push(spawn(deep, 5)); }
+            all.push(spawn(deep, 1000)); while all.len() > 0 { all.remove_last().join(); } drop(all); print!(\"done\"); }";
+    let file = compile(&module(text).unwrap().program).file;
+    // Killed by a signal, so there is no exit code.
+    assert_eq!(run("deep", &file), (vec![], None));
+    let fine = text.replace("1000", "12");
+    assert_eq!(run("fine", &compile(&module(&fine).unwrap().program).file), (b"done".to_vec(), Some(0)));
 }

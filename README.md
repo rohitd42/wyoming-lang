@@ -106,8 +106,9 @@ The proofs are only as good as these parts, which are tested but not proven them
 - how functions are cut into pieces, and the direct comparison of two pieces
   (`src/pieces.rs`, `src/same`)
 - proof-compiler and the Z3 solver, for what the direct comparison leaves open
-- the runtime, some two hundred instructions that start and end the program, read, write,
-  and hand out memory (`src/elf.rs`, `src/elf/heap.rs`), Linux, and the processor
+- the runtime, some three hundred instructions that start and end the program and its
+  threads, read, write, and hand out memory (`src/elf.rs`, `src/elf/heap.rs`,
+  `src/elf/thread.rs`), Linux, and the processor
 
 There is no proof, checked by a machine, that these parts fit together.
 [docs/design.md](docs/design.md) gives the argument in words, and how each is tested.
@@ -119,7 +120,9 @@ with exit code 71. The proofs rule out neither.
 
 Programs that use these are refused, never accepted with a weaker meaning:
 
-- threads and modules
+- modules
+- threads that share memory, print, or might not end, and with them locks and atomics:
+  a thread gets a value, and gives one back
 - raw pointers: `unsafe` leaves out tests, but does not go around the ownership rules
 - anything that happens at the same time in `async` code: `.await` runs the other function
   until it is done

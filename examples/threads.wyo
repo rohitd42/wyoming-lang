@@ -1,0 +1,66 @@
+// Adds up two lists at the same time. The result is proven to be the sum of both.
+
+spec fn total(s: Seq<int>) -> int decreases { len(s) } {
+    if len(s) == 0 { 0 } else { total(s[0..len(s) - 1]) + s[len(s) - 1] }
+}
+
+lemma one_more(s: Seq<int>, i: int)
+    requires { 0 <= i, i < len(s) }
+    ensures { total(s[0..i + 1]) == total(s[0..i]) + s[i] }
+{
+    assert { s[0..i + 1][0..i] == s[0..i] }
+}
+
+#[total]
+fn add_up(v: Vec<u32>) -> u64
+    requires { len(v) <= 1000000 }
+    ensures { result == total(v), result <= 5000000000000000 }
+{
+    let mut sum = 0u64;
+    for i in 0..v.len()
+        invariant { sum == total(v[0..i]), sum <= i * 5000000000 }
+    {
+        sum += v[i] as u64;
+        proof { one_more(v, i); }
+    }
+    proof { assert { v[0..len(v)] == v } }
+    drop(v);
+    sum
+}
+
+#[total]
+fn both(a: Vec<u32>, b: Vec<u32>) -> u64
+    requires { len(a) <= 1000000, len(b) <= 1000000 }
+    ensures { result == total(a) + total(b) }
+{
+    // From here on, `add_up` runs twice.
+    let thread = spawn(add_up, b);
+    let own = add_up(a);
+    own + thread.join()
+}
+
+#[total]
+fn numbers(n: u32) -> Vec<u32>
+    requires { n <= 1000000 }
+    ensures { len(result) == n }
+{
+    let mut v: Vec<u32> = Vec::new();
+    for i in 0..n
+        invariant { len(v) == i }
+    {
+        v.push(i);
+    }
+    v
+}
+
+#[io]
+#[total]
+fn main() {
+    let sum = both(numbers(1000000), numbers(1000));
+    // 0 + 1 + .. + 999999, and the same up to 999.
+    if sum == 499999500000 + 499500 {
+        print!("as expected\n");
+    } else {
+        print!("something else\n");
+    }
+}

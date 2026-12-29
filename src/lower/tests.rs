@@ -165,3 +165,17 @@ fn async_code_is_waited_for() {
     fails("async fn f() {} async fn g() { let c = || f().await; }", "only async functions");
     fails("trait T { fn f(&self); } impl T for u8 { async fn f(&self) {} }", "another kind of 'f'");
 }
+
+#[test]
+fn threads_only_run_what_nobody_can_watch() {
+    crate::driver::module("#[total] fn f(a: u8) {} fn g() { spawn(f, 1).join(); }").unwrap();
+    fails("fn f(a: u8) {} fn g() { spawn(f, 1).join(); }", "has to be '#[total]'");
+    fails("#[total] #[io] fn f(a: u8) {} #[io] fn g() { spawn(f, 1).join(); }", "input or output");
+    fails("#[total] fn f(a: &u8) {} fn g(a: &u8) { spawn(f, a).join(); }", "references cannot be kept on the heap");
+    fails("#[total] fn f(a: &mut u8) {} fn g(a: &mut u8) { spawn(f, a).join(); }", "mutable references inside other types");
+    fails("#[total] fn f(a: u8, b: u8) {} fn g() { spawn(f, 1).join(); }", "takes one value");
+    fails("#[total] fn f<T>(a: T) -> T { a } fn g() { spawn(f, 1u8).join(); }", "generic");
+    fails("#[total] async fn f(a: u8) {} fn g() { spawn(f, 1).join(); }", "async or unsafe");
+    fails("#[total] unsafe fn f(a: u8) requires { a > 1 } {} fn g() { unsafe { spawn(f, 1).join(); } }", "async or unsafe");
+    fails("fn g(a: u8) { let f = |x: u8| x; spawn(f, 1).join(); }", "the name of a function");
+}

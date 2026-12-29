@@ -332,6 +332,48 @@ fn marked() {
     show(block_on(waits(10)) as i64);
 }
 
+#[total]
+fn fold(v: Vec<u32>) -> u64 {
+    let mut n = 1u64;
+    for i in 0..v.len() { n = n.wrapping_mul(31).wrapping_add(v[i] as u64); }
+    drop(v);
+    n
+}
+// Every call splits the work, so there are threads that start threads.
+#[total]
+fn tree(depth: u32) -> Vec<u32>
+    requires { depth <= 5 }
+    decreases { depth }
+{
+    let mut v: Vec<u32> = Vec::new();
+    if depth > 0 {
+        let left = spawn(tree, depth - 1);
+        let right = tree(depth - 1);
+        drop(v);
+        v = left.join();
+        for i in 0..right.len() { v.push(right[i].wrapping_add(depth)); }
+        drop(right);
+    } else {
+        v.push(1);
+    }
+    v
+}
+#[total]
+fn nothing(b: Body) {}
+#[io]
+fn threads() {
+    let mut all: Vec<Thread<u64>> = Vec::new();
+    for i in 0..4u32 {
+        let mut v: Vec<u32> = Vec::new();
+        for k in 0..i * 100 { v.push(k * k); }
+        all.push(spawn(fold, v));
+    }
+    while all.len() > 0 { let h = all.remove_last(); show(h.join() as i64); }
+    drop(all);
+    show(spawn(fold, tree(5)).join() as i64);
+    spawn(nothing, Body { at: [1.0, 2.0], mass: 3.0 }).join();
+}
+
 #[io]
 fn main() {
     lists();
@@ -343,6 +385,7 @@ fn main() {
     heap();
     floats();
     marked();
+    threads();
     let a = [0i16, 1];
     // Out of bounds, so nothing after this runs.
     if a[a.len()] > 0 { print!("never\n"); }

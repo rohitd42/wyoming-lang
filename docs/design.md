@@ -63,15 +63,21 @@ signal.
    the owner leads there, and it is used up when the memory is freed, so 1 covers this as
    well. Values are finite: a type without a finite value is refused. So `height` is a
    number, and recursion over what is inside of a value ends.
-5. *Floats.* To the logic, each operation on floats is a function that nothing is known about,
+5. *Threads.* A function for a thread always ends, does no input or output, and gets and
+   gives values without references. By 1, nothing else reaches what it owns. So whatever the
+   order in which the processor carries out the steps of different threads, each reads what
+   it wrote itself, and the result is that of a call. The only memory that threads share is
+   the list of free blocks, which the runtime locks, and starting and joining a thread puts
+   the steps before and after in order.
+6. *Floats.* To the logic, each operation on floats is a function that nothing is known about,
    except for the range of its result. Going from one to an integer or back is one as well.
-6. *Proofs.* A proof is a list of steps that change a set of facts, and ends when they
+7. *Proofs.* A proof is a list of steps that change a set of facts, and ends when they
    contain `false`. The kernel carries out each step itself.
-7. *Contracts hold together.* That a function keeps its contract may rest on the contracts
+8. *Contracts hold together.* That a function keeps its contract may rest on the contracts
    of those it calls, also of itself. For a run that returns, this follows by induction on
    its length. For `#[total]` functions, what is in `decreases` gets smaller with each
    round and each recursive call.
-8. *Machine code.* Next section.
+9. *Machine code.* Next section.
 
 ## From MIR to bytes
 
@@ -99,6 +105,10 @@ translation validation: the claim is about this executable, not about the compil
   a fixed row of instructions (`x64/float`), which the decoder knows as a whole. LLVM leaves
   open which NaN comes out and x86-64 does not, so for the comparison an operation is some
   function of its operands, in their order. That the row computes this function is trusted.
+- A function for a thread gets and gives a `Box`, so an address is all that passes between
+  threads. Its machine code is compared like any other. A call of what starts it counts as a
+  call of the function itself: that this is the same is argued above, and that the runtime
+  does it is trusted.
 - Addresses in memory are numbers. A number may be used as an address, and then the two
   rules above decide whether that is fine.
 - Conventions, such as that a `u8` fills its register with zeros, are not assumed. The
@@ -118,6 +128,7 @@ translation validation: the claim is about this executable, not about the compil
 | ownership | certificates with one claim changed |
 | MIR to LLVM IR | the interpreter, after compiling with clang |
 | handing out memory | the interpreter, on programs that make and free blocks of many sizes, and with little memory |
+| threads | the interpreter, which runs them one after the other, on programs whose threads all use the heap; also where Linux starts none |
 | encoding | objdump, for every instruction with every register |
 | operations on floats | the processor against the interpreter, bit for bit, on random and special numbers |
 | machine code to LLVM IR | executables with one instruction or hint changed: if the change passes, the output has to stay the same |

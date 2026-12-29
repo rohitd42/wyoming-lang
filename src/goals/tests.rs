@@ -203,3 +203,21 @@ fn awaiting_is_calling() {
          #[total] fn h() -> u8 ensures { result == 3 } { block_on(g()) }");
     no("async fn f(a: u8) -> u8 requires { a < 9 } { a } async fn g() -> u8 { f(9).await }", "requires");
 }
+
+#[test]
+fn a_thread_gives_what_a_call_would() {
+    const ADD: &str = "#[total] fn add(a: u32) -> u32 requires { a < 100 } ensures { result == a + 1 } { a + 1 }\n";
+    let (yes, no) = (|t: &str| yes(&format!("{ADD}{t}")), |t: &str, why: &str| no(&format!("{ADD}{t}"), why));
+    yes("#[total] fn f() -> u32 ensures { result == 9 } { let a = spawn(add, 3); let b = spawn(add, 4); a.join() + b.join() }");
+    yes("fn f(h: Thread<u32>) -> u32 ensures { result == h } { h.join() }");
+    yes("fn f() -> Thread<u32> ensures { result == 6 } { spawn(add, 5) }");
+    yes("#[total] fn sum(n: u32) -> u64 requires { n < 90 } ensures { result <= 100 * n } decreases { n } { if n == 0 { 0 } else { let h = spawn(sum, n - 1); h.join() + 7 } }");
+    yes("#[total] fn grow(v: Vec<u32>) -> Vec<u32> ensures { result == v ++ [7] } { let mut v = v; v.push(7); v }
+         fn f() { let v: Vec<u32> = Vec::new(); let w = spawn(grow, v).join(); proof { assert { len(w) == 1 } } drop(w); }");
+    no("fn f() { let h = spawn(add, 100); h.join(); }", "requires");
+    no("fn f() -> u32 ensures { result == 5 } { spawn(add, 5).join() }", "ensures");
+    no("#[total] fn f(n: u32) -> u32 decreases { n } { spawn(f, n).join() }", "recursion ends");
+    no("#[total] fn f(n: u32) -> u32 { spawn(f, n).join() }", "need a 'decreases'");
+    // Nobody could tell when it is done.
+    no("fn f() { let h = spawn(add, 1); }", "has to be used");
+}
