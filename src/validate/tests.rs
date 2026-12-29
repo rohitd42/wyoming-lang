@@ -1,5 +1,5 @@
 use super::*;
-use crate::codegen::{self, Code, Item};
+use crate::codegen::{self, Code, Item, Target};
 use crate::driver::module;
 use crate::elf::{executable, tests::{compile, run}};
 use crate::random::Random;
@@ -19,6 +19,8 @@ fn mistake(r: &mut Random, items: &mut [Item]) -> Option<String> {
     let other = |r: &mut Random, x: Reg| Reg((x.0 + 1 + r.below(10) as u8) % 11);
     let near = |r: &mut Random, m: Mem| Mem { plus: m.plus + [-8, -4, -1, 1, 4, 8][r.below(6)], ..m };
     items[k] = match old {
+        Item::Call(Target::Function(f)) => Item::Call(if f > 0 { Target::Function(f - 1) } else { Target::Print }),
+        Item::Call(Target::Panic) => Item::Call(Target::Print),
         Item::Branch(c, l) => Item::Branch(if c == Cond::Equal { Cond::NotEqual } else { Cond::Equal }, l),
         Item::Inst(i) => Item::Inst(match i {
             Inst::Move(a, b) if a != RSP && a != RBP => Inst::Move(a, other(r, b)),
@@ -61,7 +63,21 @@ fn mistakes_are_found(seed: u64) {
     while found + same < 40 {
         let id = r.below(codes.len());
         let mut codes = codes.clone();
-        let Some(what) = mistake(&mut r, &mut codes[id].items).filter(|_| id != main) else { continue };
+        let regions = codes[id].regions.len();
+        let what = if regions > 0 && r.below(6) == 0 {
+            // Wrong about where the parts of the frame are.
+            let region = &mut codes[id].regions[r.below(regions)];
+            let old = *region;
+            match r.below(3) {
+                0 => region.at += 8,
+                1 => region.size += 8,
+                _ => region.size = region.size.saturating_sub(1),
+            }
+            Some(format!("{old:?} became {region:?}"))
+        } else {
+            mistake(&mut r, &mut codes[id].items)
+        };
+        let Some(what) = what.filter(|_| id != main) else { continue };
         let e = executable(&codes, main);
         let result = both(p, &e, id).and_then(|t| judge(&t, &fine(p), Duration::from_secs(2)));
         if result.is_err() {

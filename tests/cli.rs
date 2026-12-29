@@ -79,6 +79,27 @@ fn a_changed_program_is_no_longer_proven() {
     });
 }
 
+/// Programs that promise something false or break a rule. The first line says why each is
+/// refused.
+#[test]
+fn false_programs_are_refused() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/refused");
+    let files: Vec<PathBuf> = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).collect();
+    assert!(files.len() >= 30);
+    std::thread::scope(|s| {
+        for part in files.chunks(files.len().div_ceil(6)) {
+            s.spawn(move || {
+                for f in part {
+                    let text = std::fs::read_to_string(f).unwrap();
+                    let expected = text.lines().next().unwrap().strip_prefix("// refused: ").unwrap();
+                    let why = refused(f.file_stem().unwrap().to_str().unwrap(), &text, &[]);
+                    assert!(why.contains(expected), "{f:?}: {why}");
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn what_cannot_be_an_executable() {
     assert!(refused("nothing", "fn f() {}", &[]).contains("needs a function 'main'"));
