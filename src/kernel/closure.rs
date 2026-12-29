@@ -12,11 +12,13 @@ pub struct Closure {
     simpler: HashMap<Term, Term>,
     terms: Vec<Term>,
     seen: HashSet<Term>,
+    /// Two terms that are equal here, though they cannot be.
+    pub absurd: Option<(Term, Term)>,
 }
 
 impl Closure {
     pub fn new(facts: &[Term], others: impl IntoIterator<Item = Term>) -> Closure {
-        let mut c = Closure { simpler: HashMap::new(), terms: vec![], seen: HashSet::new() };
+        let mut c = Closure { simpler: HashMap::new(), terms: vec![], seen: HashSet::new(), absurd: None };
         for f in facts {
             for (a, b) in equations(*f) {
                 c.add(a);
@@ -69,6 +71,16 @@ impl Closure {
         }
         let (from, to) = if rank(a) < rank(b) { (b, a) } else { (a, b) };
         self.simpler.insert(from, to);
+        if eq(a, b) == boolean(false) {
+            self.absurd = Some((a, b));
+        }
+        // Equal values of the same variant have equal fields.
+        let (m, n) = (a.node(), b.node());
+        if m.op == n.op && matches!(m.op, Op::Ctor(_) | Op::Unit) {
+            for (x, y) in m.args.iter().zip(&n.args) {
+                self.join(*x, *y);
+            }
+        }
         true
     }
 
@@ -109,11 +121,11 @@ fn size(t: Term, most: usize) -> usize {
     n
 }
 
-/// A fact as equations. One between integers can be solved for several of its atoms.
-fn equations(fact: Term) -> Vec<(Term, Term)> {
+/// A fact as equations, from left to right. One between integers can be solved for several of its atoms.
+pub fn equations(fact: Term) -> Vec<(Term, Term)> {
     let n = fact.node();
     match n.op {
-        Op::Eq => vec![(n.args[0], n.args[1])],
+        Op::Eq => vec![(n.args[0], n.args[1]), (n.args[1], n.args[0])],
         Op::Zero => {
             let (ms, _) = parts(n.args[0]);
             let alone = ms.iter().filter(|(m, c)| m.len() == 1 && c.abs() == 1);

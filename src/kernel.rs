@@ -22,6 +22,8 @@ pub enum Step {
     Reduce(usize),
     /// A sum of inequalities with positive factors and equations with any.
     Linear(Vec<(usize, i128)>),
+    /// A fact with one term replaced by another. The second fact says they are equal.
+    Replace { fact: usize, by: usize, what: Term },
     /// Equations that follow from the known ones by replacing equals.
     Equal(Vec<(Term, Term)>),
     /// A `forall` for one value.
@@ -101,7 +103,7 @@ fn refute(facts: &mut Vec<Term>, proof: &Proof) -> Res<()> {
     Ok(())
 }
 
-fn apply_step(facts: &[Term], step: &Step) -> Res<Vec<Term>> {
+pub fn apply_step(facts: &[Term], step: &Step) -> Res<Vec<Term>> {
     let fact = |i: usize| facts.get(i).copied().ok_or("no such fact");
     let closed = |t: Term| if is_closed(t) { Ok(t) } else { Err(format!("{t} is not closed")) };
     Ok(match step {
@@ -125,6 +127,10 @@ fn apply_step(facts: &[Term], step: &Step) -> Res<Vec<Term>> {
                 sum = add_scaled(sum, n.args[0], *factor);
             }
             vec![nonneg(sum)]
+        }
+        Step::Replace { fact: i, by, what } => {
+            let (_, with) = closure::equations(fact(*by)?).into_iter().find(|(a, _)| a == what).ok_or("not an equation for this term")?;
+            vec![replace(fact(*i)?, &mut |t, _| (t == *what).then_some(with))]
         }
         Step::Equal(pairs) => {
             let mut c = Closure::new(facts, pairs.iter().flat_map(|(a, b)| [*a, *b]));

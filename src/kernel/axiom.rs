@@ -36,6 +36,14 @@ pub enum Axiom {
 }
 
 impl Axiom {
+    pub fn subjects(&self) -> Vec<Term> {
+        match *self {
+            Axiom::Ite(t) | Axiom::Bits(t) | Axiom::Length(t) | Axiom::Element(t) | Axiom::Part(t) | Axiom::Variants(t) | Axiom::Fields(t, _) => vec![t],
+            Axiom::Order(a, b) | Axiom::Division(a, b) | Axiom::Product(a, b) | Axiom::Different(a, b) => vec![a, b],
+            Axiom::Halves(a, b) | Axiom::TakeMore(a, b) | Axiom::DropLess(a, b) => vec![a, b],
+        }
+    }
+
     /// Fails for terms the axiom does not apply to.
     pub fn statement(&self) -> Result<Term, String> {
         let wrong = |t: Term| Err(format!("no axiom of this kind for {t}"));
