@@ -1,5 +1,6 @@
 //! The Wyoming compiler and proof checker.
 
+pub mod borrow;
 pub mod logic;
 pub mod lower;
 pub mod mir;
