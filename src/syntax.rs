@@ -2,9 +2,11 @@
 
 pub mod lexer;
 pub mod parser;
+mod walk;
 #[cfg(test)]
 mod tests;
 
+use crate::mir::Promises;
 use std::fmt::{Display, Formatter};
 use std::rc::Rc;
 
@@ -188,14 +190,6 @@ pub struct Contract {
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub decreases: Option<Expr>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Promises {
-    pub never_panics: bool,
-    pub total: bool,
-    /// May read and write files, such as the standard output.
-    pub io: bool,
 }
 
 /// A type parameter and what it has to provide.
