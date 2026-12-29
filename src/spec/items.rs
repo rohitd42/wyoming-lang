@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::kernel::{Goal, Proof, define, termination_goals};
-use crate::syntax::{self, ProofStmt};
+use crate::syntax::{self, Kind, ProofStmt};
 
 /// Something that has to be proven.
 #[derive(Clone, Debug)]
@@ -115,6 +115,24 @@ impl Specs<'_> {
                 ProofStmt::Assert(e) => {
                     let claim = self.formula(e, env)?;
                     known.show(e.line, "this assertion", claim);
+                }
+                ProofStmt::AssertBy(e, by) => {
+                    let claim = self.formula(e, env)?;
+                    let before = known.facts.len();
+                    let mut env = env.clone();
+                    let mut body = e;
+                    while let Kind::Forall(name, ty, inner) = &body.kind {
+                        let (sort, range) = self.named_sort(e.line, ty)?;
+                        let x = fresh(name, sort);
+                        env.insert(name.clone(), Named::plain(x));
+                        range.map(|r| in_range(x, r)).unwrap_or_default().into_iter().for_each(|f| known.learn(f));
+                        body = inner;
+                    }
+                    self.proof(by, &mut env, known, own)?;
+                    let instance = self.formula(body, &env)?;
+                    known.show(e.line, "this assertion", instance);
+                    known.facts.truncate(before);
+                    known.learn(claim);
                 }
                 ProofStmt::Let(_, name, e) => {
                     let t = self.term(e, env, None)?;

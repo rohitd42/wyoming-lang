@@ -41,6 +41,10 @@ fn recursive_definitions_have_to_end() {
 fn lemmas_by_induction() {
     let join = |body: &str| format!("{SUM} lemma join(s: Seq<int>, t: Seq<int>) ensures {{ sum(s ++ t) == sum(s) + sum(t) }} decreases {{ len(s) }} {{ {body} }}");
     proves(&join("if len(s) == 0 { assert { s ++ t == t } } else { join(s[1..], t); assert { (s ++ t)[1..] == s[1..] ++ t, (s ++ t)[0] == s[0] } }"));
+    let any = |claim: &str| join("if len(s) > 0 { join(s[1..], t); assert { (s ++ t)[1..] == s[1..] ++ t } } else { assert { s ++ t == t } }")
+        + &format!("lemma any(t: Seq<int>) ensures {{ {claim} }} {{ assert {{ {claim} }} by {{ join(s, t); }} }}");
+    proves(&any("forall |s: Seq<int>| sum(s ++ t) == sum(s) + sum(t)"));
+    fails(&any("forall |s: Seq<int>| sum(s ++ t) == sum(s)"), "assertion");
     // Without a smaller case, or without induction, there is no proof.
     fails(&join("join(s, t);"), "recursion");
     fails(&join(""), "ensures");

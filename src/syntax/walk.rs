@@ -90,6 +90,10 @@ impl ProofStmt {
     fn each_part(&self, f: &mut dyn FnMut(&Expr)) {
         match self {
             ProofStmt::Assert(e) | ProofStmt::Let(_, _, e) => f(e),
+            ProofStmt::AssertBy(e, proof) => {
+                f(e);
+                proof.iter().for_each(|s| s.each_part(f));
+            }
             ProofStmt::Lemma(_, _, args) => args.iter().for_each(f),
             ProofStmt::If(c, yes, no) => {
                 f(c);

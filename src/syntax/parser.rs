@@ -362,7 +362,13 @@ impl Parser {
         while !self.eat("}") {
             let line = self.line();
             if self.eat_word("assert") {
-                out.extend(self.clause()?.into_iter().map(ProofStmt::Assert));
+                let claims = self.clause()?;
+                if self.eat_word("by") {
+                    let [claim] = claims.as_slice() else { return err(line, "'by' proves one claim at a time") };
+                    out.push(ProofStmt::AssertBy(claim.clone(), self.proof()?));
+                } else {
+                    out.extend(claims.into_iter().map(ProofStmt::Assert));
+                }
                 self.eat(";");
             } else if self.eat_word("let") {
                 let name = self.name()?;

@@ -173,6 +173,9 @@ pub enum Stmt {
 pub enum ProofStmt {
     /// Has to be proven, and may then be used.
     Assert(Expr),
+    /// `assert { a } by { ... }`, where only the last part sees what comes out of the
+    /// proof. If it is a `forall`, the proof is about any one value.
+    AssertBy(Expr, Vec<ProofStmt>),
     Lemma(u32, String, Vec<Expr>),
     Let(u32, String, Expr),
     If(Expr, Vec<ProofStmt>, Vec<ProofStmt>),
