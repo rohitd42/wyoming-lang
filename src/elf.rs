@@ -90,12 +90,12 @@ fn print() -> Vec<Item> {
     let (from, left) = (Reg(8), Reg(9));
     let (again, done, fail) = (0, 1, 2);
     let mut out: Vec<Item> = vec![Inst::Move(from, RDI).into(), Inst::Move(left, RSI).into(), Item::Label(again)];
-    out.extend([Inst::With(Alu::Compare, left, 0).into(), Item::Branch(Cond::Equal, done)]);
+    out.extend([Inst::With(Alu::Compare, left, 0, true).into(), Item::Branch(Cond::Equal, done)]);
     out.extend([Inst::Set(RDI, 1), Inst::Move(RSI, from), Inst::Move(RDX, left), Inst::Set(RAX, 1), Inst::Syscall].map(Item::from));
     const INTERRUPTED: i32 = -4;
-    out.extend([Inst::With(Alu::Compare, RAX, INTERRUPTED).into(), Item::Branch(Cond::Equal, again)]);
-    out.extend([Inst::With(Alu::Compare, RAX, 0).into(), Item::Branch(Cond::LessEqual, fail)]);
-    out.extend([Inst::Binary(Alu::Add, from, RAX).into(), Inst::Binary(Alu::Sub, left, RAX).into(), Item::Jump(again)]);
+    out.extend([Inst::With(Alu::Compare, RAX, INTERRUPTED, true).into(), Item::Branch(Cond::Equal, again)]);
+    out.extend([Inst::With(Alu::Compare, RAX, 0, true).into(), Item::Branch(Cond::LessEqual, fail)]);
+    out.extend([Inst::Binary(Alu::Add, from, RAX, true).into(), Inst::Binary(Alu::Sub, left, RAX, true).into(), Item::Jump(again)]);
     out.extend([Item::Label(done), Inst::Return.into(), Item::Label(fail)]);
     out.extend(exit(CANNOT_WRITE));
     out

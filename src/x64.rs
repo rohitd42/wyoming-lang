@@ -30,11 +30,18 @@ pub fn preserved(f: &Function) -> impl Iterator<Item = Reg> + use<> {
     PRESERVED.into_iter().filter(move |r| !ARGUMENTS.iter().take(takes).any(|a| a == r))
 }
 
-/// Memory at a register plus a number.
+/// Memory at a register plus a number, and maybe plus 1, 2, 4 or 8 times another
+/// register.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mem {
     pub base: Reg,
+    pub index: Option<(Reg, u8)>,
     pub plus: i32,
+}
+impl Mem {
+    pub const fn at(base: Reg, plus: i32) -> Mem {
+        Mem { base, index: None, plus }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,16 +114,22 @@ pub enum Inst {
     Address(Reg, Mem),
     /// The address of something in the file.
     Here(Reg, i32),
-    Binary(Alu, Reg, Reg),
-    With(Alu, Reg, i32),
+    /// The last part of this and the next ones tells whether they are about 64 bits.
+    /// If not, they use the lowest 32, and clear the rest of the result.
+    Binary(Alu, Reg, Reg, bool),
+    With(Alu, Reg, i32, bool),
     /// Sets the overflow flag if the signed result does not fit.
-    Multiply(Reg, Reg),
+    Multiply(Reg, Reg, bool),
+    /// Puts the product of a register and a number into the first one.
+    MultiplyBy(Reg, Reg, i32, bool),
     /// Of `rax`, unsigned, to `rdx:rax`. Sets the overflow flag if `rdx` is not zero.
     MultiplyWide(Reg),
     /// Keeps the lowest bytes, like `Load`.
     Extend { to: Reg, from: Reg, size: u8, signed: bool },
     /// By `cl`, of which only the lowest six bits count.
     Shift(Shift, Reg),
+    /// All 64 bits by a fixed number, from 1 to 63.
+    ShiftBy(Shift, Reg, u8),
     /// Fills `rdx` (or `edx`) with the sign of `rax`.
     Sign { wide: bool },
     /// `rdx:rax` (or `edx:eax`) by a register, to `rax`, with the remainder in `rdx`.
@@ -155,12 +168,29 @@ fn direct(wide: bool, code: &[u8], reg: Reg, rm: Reg, bytes: &[Reg]) -> Vec<u8> 
 /// An instruction on a register and memory.
 fn memory(wide: bool, code: &[u8], reg: Reg, m: Mem, bytes: &[Reg]) -> Vec<u8> {
     let mut out: Vec<u8> = rex(wide, reg, m.base, bytes).into_iter().collect();
-    out.extend(code);
-    out.push(0x80 | (reg.0 & 7) << 3 | m.base.0 & 7);
-    if m.base.0 & 7 == 4 {
-        out.push(0x24);
+    if let Some((i, _)) = m.index && i.0 >= 8 {
+        // The bit for the index is in the prefix.
+        if rex(wide, reg, m.base, bytes).is_some() {
+            out[0] |= 2;
+        } else {
+            out.insert(0, 0x42);
+        }
     }
-    out.extend(m.plus.to_le_bytes());
+    out.extend(code);
+    // The shortest form for the number. Without one, `rbp` would mean something else.
+    let short = i8::try_from(m.plus);
+    let size = if m.plus == 0 && m.base.0 & 7 != 5 { 0 } else if short.is_ok() { 1 } else { 2 };
+    let sib = m.index.is_some() || m.base.0 & 7 == 4;
+    out.push(size << 6 | (reg.0 & 7) << 3 | if sib { 4 } else { m.base.0 & 7 });
+    if sib {
+        let (i, scale) = m.index.unwrap_or((RSP, 1));
+        out.push((scale.trailing_zeros() as u8) << 6 | (i.0 & 7) << 3 | m.base.0 & 7);
+    }
+    match (size, short) {
+        (0, _) => {}
+        (1, Ok(n)) => out.push(n as u8),
+        _ => out.extend(m.plus.to_le_bytes()),
+    }
     out
 }
 
@@ -191,11 +221,13 @@ impl Inst {
             },
             Inst::Address(to, m) => memory(true, &[0x8d], to, m, &[]),
             Inst::Here(to, n) => long(&[0x48 | (to.0 >> 3) << 2, 0x8d, (to.0 & 7) << 3 | 5], n),
-            Inst::Binary(op, to, from) => direct(true, &[number(op) << 3 | 1], from, to, &[]),
-            Inst::With(op, to, n) => [direct(true, &[0x81], Reg(number(op)), to, &[]), n.to_le_bytes().to_vec()].concat(),
-            Inst::Multiply(to, from) => direct(true, &[0x0f, 0xaf], to, from, &[]),
+            Inst::Binary(op, to, from, wide) => direct(wide, &[number(op) << 3 | 1], from, to, &[]),
+            Inst::With(op, to, n, wide) => with_number(wide, 0x81, Reg(number(op)), to, n),
+            Inst::Multiply(to, from, wide) => direct(wide, &[0x0f, 0xaf], to, from, &[]),
+            Inst::MultiplyBy(to, from, n, wide) => with_number(wide, 0x69, to, from, n),
             Inst::MultiplyWide(by) => direct(true, &[0xf7], Reg(4), by, &[]),
             Inst::Shift(how, to) => direct(true, &[0xd3], Reg(SHIFTS.iter().find(|s| s.0 == how).unwrap().1), to, &[]),
+            Inst::ShiftBy(how, to, n) => [direct(true, &[0xc1], Reg(SHIFTS.iter().find(|s| s.0 == how).unwrap().1), to, &[]), vec![n]].concat(),
             Inst::Sign { wide } => if wide { vec![0x48, 0x99] } else { vec![0x99] },
             Inst::Divide { by, signed, wide } => direct(wide, &[0xf7], Reg(6 + u8::from(signed)), by, &[]),
             Inst::Flag(c, to) => direct(false, &[0x0f, 0x90 | c.code()], Reg(0), to, &[to]),
@@ -223,6 +255,14 @@ impl Inst {
         let i = read(bytes)?;
         let own = i.encode();
         bytes.starts_with(&own).then_some((i, own.len()))
+    }
+}
+
+/// An instruction with a number at the end, which takes one byte if it can.
+fn with_number(wide: bool, code: u8, reg: Reg, rm: Reg, n: i32) -> Vec<u8> {
+    match i8::try_from(n) {
+        Ok(n) => [direct(wide, &[code | 2], reg, rm, &[]), vec![n as u8]].concat(),
+        Err(_) => [direct(wide, &[code], reg, rm, &[]), n.to_le_bytes().to_vec()].concat(),
     }
 }
 
@@ -257,10 +297,26 @@ fn read(bytes: &[u8]) -> Option<Inst> {
     let operands = |at: usize| {
         let m = *b.get(at)?;
         let (reg, rm) = (Reg(m >> 3 & 7 | (prefix & 4) << 1), Reg(m & 7 | (prefix & 1) << 3));
-        let sib = usize::from(m & 7 == 4);
-        let memory = if m >> 6 == 2 { Some(Mem { base: rm, plus: long(at + 1 + sib)? }) } else { None };
-        Some((m, reg, rm, memory))
+        if m >> 6 == 3 {
+            return Some((m, reg, rm, None));
+        }
+        let (mut base, mut index, mut next) = (rm, None, at + 1);
+        if m & 7 == 4 {
+            let s = *b.get(next)?;
+            next += 1;
+            base = Reg(s & 7 | (prefix & 1) << 3);
+            let i = Reg(s >> 3 & 7 | (prefix & 2) << 2);
+            index = (i != RSP).then_some((i, 1 << (s >> 6)));
+        }
+        let plus = match m >> 6 {
+            0 => 0,
+            1 => i32::from(*b.get(next)? as i8),
+            _ => long(next)?,
+        };
+        Some((m, reg, rm, Some(Mem { base, index, plus })))
     };
+    // A number of one or four bytes, after two operands that are registers.
+    let small = |code: u8, at: usize| if code & 2 != 0 { Some(i32::from(*b.get(at)? as i8)) } else { long(at) };
     let own = |low: u8| Reg(low & 7 | (prefix & 1) << 3);
     let extend = |at: usize, size: u8, signed: bool| {
         let (_, to, from, m) = operands(at)?;
@@ -281,7 +337,7 @@ fn read(bytes: &[u8]) -> Option<Inst> {
                 0x90..=0x9f => Inst::Flag(cond?, operands(2)?.2),
                 0xaf => {
                     let (_, to, from, _) = operands(2)?;
-                    Inst::Multiply(to, from)
+                    Inst::Multiply(to, from, wide)
                 }
                 0xb6 | 0xb7 | 0xbe | 0xbf => extend(2, 1 + (second & 1), second >= 0xbe)?,
                 _ => return None,
@@ -293,15 +349,25 @@ fn read(bytes: &[u8]) -> Option<Inst> {
             (_, from, _, Some(to)) => Inst::Store { to, from, size: if first == 0x88 { 1 } else if half { 2 } else if wide { 8 } else { 4 } },
             (_, from, to, None) => Inst::Move(to, from),
         },
+        // Without a register, this counts from the next instruction.
+        0x8d if b.get(1)? & 0xc7 == 5 => Inst::Here(operands(1)?.1, long(2)?),
         0x8d => match operands(1)? {
             (_, to, _, Some(m)) => Inst::Address(to, m),
-            (_, to, _, None) => Inst::Here(to, long(2)?),
+            _ => return None,
         },
         0xb8..=0xbf if wide => Inst::Set(own(first), u64::from_le_bytes(b.get(1..9)?.try_into().ok()?)),
         0xb8..=0xbf => Inst::Set(own(first), u64::from(long(1)? as u32)),
-        0x81 => {
+        0x81 | 0x83 => {
             let (m, _, to, _) = operands(1)?;
-            Inst::With(ALU.iter().find(|a| a.1 == m >> 3 & 7)?.0, to, long(2)?)
+            Inst::With(ALU.iter().find(|a| a.1 == m >> 3 & 7)?.0, to, small(first, 2)?, wide)
+        }
+        0x69 | 0x6b => {
+            let (_, to, from, _) = operands(1)?;
+            Inst::MultiplyBy(to, from, small(first, 2)?, wide)
+        }
+        0xc1 => {
+            let (m, _, to, _) = operands(1)?;
+            Inst::ShiftBy(SHIFTS.iter().find(|s| s.1 == m >> 3 & 7)?.0, to, *b.get(2)?)
         }
         0xf7 => {
             let (m, _, by, _) = operands(1)?;
@@ -330,7 +396,7 @@ fn read(bytes: &[u8]) -> Option<Inst> {
         },
         _ if first < 0x40 && first & 7 == 1 => {
             let (_, from, to, _) = operands(1)?;
-            Inst::Binary(ALU.iter().find(|a| a.1 == first >> 3)?.0, to, from)
+            Inst::Binary(ALU.iter().find(|a| a.1 == first >> 3)?.0, to, from, wide)
         }
         _ => return None,
     })

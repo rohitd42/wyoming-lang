@@ -42,7 +42,16 @@ fn at(m: Mem, size: u8) -> String {
         4 => "DWORD",
         _ => "QWORD",
     };
-    format!("{what} PTR [{}{}]", m.base, plus(m.plus))
+    format!("{what} PTR {}", address(m))
+}
+fn address(m: Mem) -> String {
+    let index = m.index.map_or(String::new(), |(i, scale)| format!("+{i}*{scale}"));
+    // Only `rbp` and `r13` need a number.
+    let plus = if m.plus == 0 && m.base.0 & 7 != 5 { String::new() } else { plus(m.plus) };
+    format!("[{}{index}{plus}]", m.base)
+}
+fn number(n: i32, wide: bool) -> String {
+    if wide { format!("{:#x}", i64::from(n)) } else { format!("{n:#x}") }
 }
 
 impl fmt::Display for Inst {
@@ -55,6 +64,7 @@ impl fmt::Display for Inst {
             (_, false) => ("movzx", 4),
             _ => ("movsx", 8),
         };
+        let half = |wide: bool| if wide { 8 } else { 4 };
         match *self {
             Inst::Move(to, from) => write!(f, "mov {to},{from}"),
             Inst::Set(to, n) if n <= u64::from(u32::MAX) => write!(f, "mov {},{n:#x}", to.part(4)),
@@ -68,11 +78,13 @@ impl fmt::Display for Inst {
                 write!(f, "{name} {},{}", to.part(wide), from.part(size))
             }
             Inst::Store { to, from, size } => write!(f, "mov {},{}", at(to, size), from.part(size)),
-            Inst::Address(to, m) => write!(f, "lea {to},[{}{}]", m.base, plus(m.plus)),
+            Inst::Address(to, m) => write!(f, "lea {to},{}", address(m)),
             Inst::Here(to, n) => write!(f, "lea {to},[rip+{:#x}]", i64::from(n)),
-            Inst::Binary(op, to, from) => write!(f, "{} {to},{from}", ALU.iter().find(|a| a.0 == op).unwrap().2),
-            Inst::With(op, to, n) => write!(f, "{} {to},{:#x}", ALU.iter().find(|a| a.0 == op).unwrap().2, i64::from(n)),
-            Inst::Multiply(to, from) => write!(f, "imul {to},{from}"),
+            Inst::Binary(op, to, from, wide) => write!(f, "{} {},{}", ALU.iter().find(|a| a.0 == op).unwrap().2, to.part(half(wide)), from.part(half(wide))),
+            Inst::With(op, to, n, wide) => write!(f, "{} {},{}", ALU.iter().find(|a| a.0 == op).unwrap().2, to.part(half(wide)), number(n, wide)),
+            Inst::Multiply(to, from, wide) => write!(f, "imul {},{}", to.part(half(wide)), from.part(half(wide))),
+            Inst::MultiplyBy(to, from, n, wide) => write!(f, "imul {},{},{}", to.part(half(wide)), from.part(half(wide)), number(n, wide)),
+            Inst::ShiftBy(how, to, n) => write!(f, "{} {to},{n:#x}", SHIFTS.iter().find(|s| s.0 == how).unwrap().2),
             Inst::MultiplyWide(by) => write!(f, "mul {by}"),
             Inst::Shift(how, to) => write!(f, "{} {to},cl", SHIFTS.iter().find(|s| s.0 == how).unwrap().2),
             Inst::Sign { wide } => f.write_str(if wide { "cqo" } else { "cdq" }),
@@ -85,7 +97,7 @@ impl fmt::Display for Inst {
             Inst::Push(r) => write!(f, "push {r}"),
             Inst::Pop(r) => write!(f, "pop {r}"),
             Inst::CopyBytes => f.write_str("rep movs BYTE PTR [rdi],BYTE PTR [rsi]"),
-            Inst::Fill(size) => write!(f, "rep stos {},{}", at(Mem { base: RDI, plus: 0 }, size).replace("+0x0", ""), RAX.part(size)),
+            Inst::Fill(size) => write!(f, "rep stos {},{}", at(Mem::at(RDI, 0), size), RAX.part(size)),
             Inst::Syscall => f.write_str("syscall"),
             Inst::Trap => f.write_str("ud2"),
         }

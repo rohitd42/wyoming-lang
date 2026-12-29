@@ -46,10 +46,10 @@ impl Generator<'_> {
                 self.word(RAX, a);
                 match self.word_of(a) {
                     Word::Int(t) => {
-                        self.put(Inst::With(Alu::Xor, RAX, -1));
+                        self.put(Inst::With(Alu::Xor, RAX, -1, true));
                         self.narrow(RAX, t);
                     }
-                    _ => self.put(Inst::With(Alu::Xor, RAX, 1)),
+                    _ => self.put(Inst::With(Alu::Xor, RAX, 1, true)),
                 }
             }
             Rvalue::Un(..) => unreachable!("an operator that does not exist here"),
@@ -66,7 +66,7 @@ impl Generator<'_> {
                 // Places use other registers.
                 self.word(RCX, from);
                 self.word(RDX, to);
-                self.put(Inst::Binary(Alu::Sub, RDX, RCX));
+                self.put(Inst::Binary(Alu::Sub, RDX, RCX, true));
                 let of = self.p.project(&of, &Proj::Index(0));
                 self.advance(RAX, RCX, &of);
             }
@@ -157,7 +157,7 @@ impl Generator<'_> {
             Source::Region(at) => slot(at + plus as i32),
             _ => {
                 g.bring(COUNT, to);
-                Mem { base: COUNT, plus: plus as i32 }
+                Mem::at(COUNT, plus as i32)
             }
         };
         if let Some(v) = variant {
@@ -208,12 +208,12 @@ impl Generator<'_> {
             let again = self.label();
             self.out.items.push(Item::Label(again));
             self.put(Inst::Move(RDI, BASE));
-            self.put(Inst::Binary(Alu::Add, RDI, COUNT));
+            self.put(Inst::Binary(Alu::Add, RDI, COUNT, true));
             self.put(Inst::Move(RSI, RDX));
             self.put(Inst::Set(RCX, one));
             self.put(Inst::CopyBytes);
-            self.put(Inst::With(Alu::Add, COUNT, one as i32));
-            self.put(Inst::With(Alu::Compare, COUNT, size as i32));
+            self.put(Inst::With(Alu::Add, COUNT, one as i32, true));
+            self.put(Inst::With(Alu::Compare, COUNT, size as i32, true));
             self.out.items.push(Item::Branch(Cond::NotEqual, again));
         }
         if !there {
@@ -244,12 +244,12 @@ impl Generator<'_> {
             BinOp::Le => pick(Cond::LessEqual, Cond::BelowEqual),
             BinOp::Gt => pick(Cond::Greater, Cond::Above),
             BinOp::Ge => pick(Cond::GreaterEqual, Cond::AboveEqual),
-            BinOp::Add => return self.wrapped(Inst::Binary(Alu::Add, RAX, RCX), t),
-            BinOp::Sub => return self.wrapped(Inst::Binary(Alu::Sub, RAX, RCX), t),
-            BinOp::Mul => return self.wrapped(Inst::Multiply(RAX, RCX), t),
-            BinOp::BitAnd => return self.put(Inst::Binary(Alu::And, RAX, RCX)),
-            BinOp::BitOr => return self.put(Inst::Binary(Alu::Or, RAX, RCX)),
-            BinOp::BitXor => return self.put(Inst::Binary(Alu::Xor, RAX, RCX)),
+            BinOp::Add => return self.wrapped(Inst::Binary(Alu::Add, RAX, RCX, true), t),
+            BinOp::Sub => return self.wrapped(Inst::Binary(Alu::Sub, RAX, RCX, true), t),
+            BinOp::Mul => return self.wrapped(Inst::Multiply(RAX, RCX, true), t),
+            BinOp::BitAnd => return self.put(Inst::Binary(Alu::And, RAX, RCX, true)),
+            BinOp::BitOr => return self.put(Inst::Binary(Alu::Or, RAX, RCX, true)),
+            BinOp::BitXor => return self.put(Inst::Binary(Alu::Xor, RAX, RCX, true)),
             BinOp::Shl => return self.wrapped(Inst::Shift(Shift::Left, RAX), t),
             BinOp::Shr => return self.put(Inst::Shift(if signed { Shift::SignedRight } else { Shift::Right }, RAX)),
             BinOp::Div | BinOp::Rem => {
@@ -264,7 +264,7 @@ impl Generator<'_> {
             }
             BinOp::And | BinOp::Or | BinOp::Implies | BinOp::Join => unreachable!("{op:?} is not computed"),
         };
-        self.put(Inst::Binary(Alu::Compare, RAX, RCX));
+        self.put(Inst::Binary(Alu::Compare, RAX, RCX, true));
         self.flag(cond, RAX);
     }
     fn wrapped(&mut self, i: Inst, t: Option<IntTy>) {
@@ -276,26 +276,26 @@ impl Generator<'_> {
         let Word::Int(t) = self.word_of(a) else { return self.put(Inst::Set(RAX, 1)) };
         self.both(a, b);
         let exact = match op {
-            BinOp::Add => Inst::Binary(Alu::Add, RAX, RCX),
-            BinOp::Sub => Inst::Binary(Alu::Sub, RAX, RCX),
+            BinOp::Add => Inst::Binary(Alu::Add, RAX, RCX, true),
+            BinOp::Sub => Inst::Binary(Alu::Sub, RAX, RCX, true),
             BinOp::Mul if t.bits == 64 && !t.signed => Inst::MultiplyWide(RCX),
-            BinOp::Mul => Inst::Multiply(RAX, RCX),
+            BinOp::Mul => Inst::Multiply(RAX, RCX, true),
             BinOp::Shl | BinOp::Shr => {
-                self.put(Inst::With(Alu::Compare, RCX, t.bits as i32));
+                self.put(Inst::With(Alu::Compare, RCX, t.bits as i32, true));
                 return self.flag(Cond::Below, RAX);
             }
             BinOp::Div | BinOp::Rem => {
-                self.put(Inst::With(Alu::Compare, RCX, 0));
+                self.put(Inst::With(Alu::Compare, RCX, 0, true));
                 self.flag(Cond::NotEqual, RDX);
                 if t.signed {
                     // The least number and -1 have no quotient.
-                    self.put(Inst::With(Alu::Compare, RCX, -1));
+                    self.put(Inst::With(Alu::Compare, RCX, -1, true));
                     self.flag(Cond::NotEqual, RCX);
                     self.put(Inst::Set(SIZE, t.min() as i64 as u64));
-                    self.put(Inst::Binary(Alu::Compare, RAX, SIZE));
+                    self.put(Inst::Binary(Alu::Compare, RAX, SIZE, true));
                     self.flag(Cond::NotEqual, RAX);
-                    self.put(Inst::Binary(Alu::Or, RAX, RCX));
-                    return self.put(Inst::Binary(Alu::And, RAX, RDX));
+                    self.put(Inst::Binary(Alu::Or, RAX, RCX, true));
+                    return self.put(Inst::Binary(Alu::And, RAX, RDX, true));
                 }
                 return self.put(Inst::Move(RAX, RDX));
             }
@@ -308,7 +308,7 @@ impl Generator<'_> {
         }
         self.put(Inst::Move(RDX, RAX));
         self.narrow(RDX, t);
-        self.put(Inst::Binary(Alu::Compare, RDX, RAX));
+        self.put(Inst::Binary(Alu::Compare, RDX, RAX, true));
         self.flag(Cond::Equal, RAX);
     }
 }

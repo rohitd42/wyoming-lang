@@ -139,7 +139,7 @@ pub fn function(p: &Program, id: usize) -> Res<Code> {
         return err(f.line, format!("the variables of '{}' take {frame} bytes, and at most {MAX_FRAME} are supported", f.name));
     }
     let mut code = g.out;
-    let start = [Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, frame as i32)];
+    let start = [Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, frame as i32, true)];
     code.items.splice(0..0, start.map(Item::from));
     // A jump to what comes next anyway does nothing.
     let kept = (0..code.items.len()).filter(|i| !matches!(code.items[*i], Item::Jump(l) if next_is(&code.items, *i, l)));
@@ -153,7 +153,7 @@ fn next_is(items: &[Item], i: usize, label: usize) -> bool {
 }
 
 fn slot(at: i32) -> Mem {
-    Mem { base: RBP, plus: at }
+    Mem::at(RBP, at)
 }
 
 impl Generator<'_> {
@@ -256,7 +256,7 @@ impl Generator<'_> {
         let mut ty = self.f.locals[place.local].ty.clone();
         let mut steps = place.proj.as_slice();
         let mut length = None;
-        let mut m = Mem { base: BASE, plus: 0 };
+        let mut m = Mem::at(BASE, 0);
         match self.spots[place.local] {
             Spot::Here(at) => m = slot(at),
             Spot::There(at) => self.fetch(BASE, at),
@@ -279,7 +279,7 @@ impl Generator<'_> {
                     self.address(BASE, m);
                     self.fetch(INDEX, i);
                     self.advance(BASE, INDEX, &inner);
-                    m = Mem { base: BASE, plus: 0 };
+                    m = Mem::at(BASE, 0);
                 }
                 Proj::Deref => unreachable!("references are not inside of anything"),
             }
@@ -293,11 +293,11 @@ impl Generator<'_> {
     /// `to += count * size`
     fn advance(&mut self, to: Reg, count: Reg, ty: &Ty) {
         self.put(Inst::Set(SIZE, self.p.layout(ty).0));
-        self.put(Inst::Multiply(count, SIZE));
-        self.put(Inst::Binary(Alu::Add, to, count));
+        self.put(Inst::Multiply(count, SIZE, true));
+        self.put(Inst::Binary(Alu::Add, to, count, true));
     }
     fn address(&mut self, to: Reg, m: Mem) {
-        if m != (Mem { base: to, plus: 0 }) {
+        if m != (Mem::at(to, 0)) {
             self.put(if m.plus == 0 { Inst::Move(to, m.base) } else { Inst::Address(to, m) });
         }
     }
@@ -327,7 +327,7 @@ impl Generator<'_> {
             Ty::Int(t) => self.put(Inst::Load { to, from, size: t.bytes() as u8, signed: t.signed && t.bits < 64 }),
             Ty::Bool => {
                 self.put(Inst::Load { to, from, size: 1, signed: false });
-                self.put(Inst::With(Alu::And, to, 1));
+                self.put(Inst::With(Alu::And, to, 1, true));
             }
             _ => unreachable!("{ty:?} is not a word"),
         }
@@ -386,14 +386,14 @@ impl Generator<'_> {
             End::Goto(b) => self.out.items.push(Item::Jump(*b)),
             End::If(c, yes, no) => {
                 self.word(RAX, c);
-                self.put(Inst::With(Alu::Compare, RAX, 0));
+                self.put(Inst::With(Alu::Compare, RAX, 0, true));
                 self.out.items.extend([Item::Branch(Cond::NotEqual, *yes), Item::Jump(*no)]);
             }
             End::Switch(x, cases, other) => {
                 self.word(RAX, x);
                 for (n, b) in cases {
                     self.put(Inst::Set(RCX, *n as i64 as u64));
-                    self.put(Inst::Binary(Alu::Compare, RAX, RCX));
+                    self.put(Inst::Binary(Alu::Compare, RAX, RCX, true));
                     self.out.items.push(Item::Branch(Cond::Equal, *b));
                 }
                 self.out.items.push(Item::Jump(*other));
@@ -414,7 +414,7 @@ impl Generator<'_> {
                     (Some(at), _) => {
                         let size = self.p.layout(&self.f.locals[RESULT].ty).0;
                         self.fetch(COUNT, at);
-                        self.copy(Mem { base: COUNT, plus: 0 }, &result, size);
+                        self.copy(Mem::at(COUNT, 0), &result, size);
                     }
                     (_, Spot::Nothing) => {}
                     (_, Spot::Pair(a, n)) => {

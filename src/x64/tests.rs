@@ -11,7 +11,9 @@ fn all() -> Vec<Inst> {
         for m in 0..16 {
             let b = Reg(m);
             let plus = [0, 1, -1, 127, -128, 0x1234, i32::MIN, i32::MAX][r.below(8)];
-            let at = Mem { base: b, plus };
+            let i = Reg(r.below(16) as u8);
+            let index = (i != RSP && r.below(2) == 0).then_some((i, [1, 2, 4, 8][r.below(4)]));
+            let at = Mem { base: b, index, plus };
             for size in [1, 2, 4, 8] {
                 for signed in [false, true] {
                     if size < 8 {
@@ -23,12 +25,18 @@ fn all() -> Vec<Inst> {
                 }
                 out.push(Inst::Store { to: at, from: a, size });
             }
-            out.extend([Inst::Move(a, b), Inst::Address(a, at), Inst::Multiply(a, b)]);
-            out.extend(ALU.iter().map(|op| Inst::Binary(op.0, a, b)));
+            out.extend([Inst::Move(a, b), Inst::Address(a, at)]);
+            for wide in [false, true] {
+                out.extend([Inst::Multiply(a, b, wide), Inst::MultiplyBy(a, b, 10, wide), Inst::MultiplyBy(a, b, -1000, wide)]);
+                out.extend(ALU.iter().map(|op| Inst::Binary(op.0, a, b, wide)));
+            }
         }
         let number = r.number() as i32;
         out.extend([Inst::Set(a, r.number()), Inst::Set(a, 7), Inst::Set(a, u64::from(u32::MAX)), Inst::Set(a, 1 << 32), Inst::Here(a, number | 1)]);
-        out.extend(ALU.iter().map(|op| Inst::With(op.0, a, number)));
+        for n in [number, 1, -1, 127, 128, -128, -129] {
+            out.extend(ALU.iter().flat_map(|op| [Inst::With(op.0, a, n, false), Inst::With(op.0, a, n, true)]));
+        }
+        out.extend(SHIFTS.iter().map(|s| Inst::ShiftBy(s.0, a, 1 + r.below(63) as u8)));
         out.extend(SHIFTS.iter().map(|s| Inst::Shift(s.0, a)));
         out.extend(CONDS.iter().map(|c| Inst::Flag(c.0, a)));
         out.extend([Inst::MultiplyWide(a), Inst::Push(a), Inst::Pop(a)]);
@@ -62,8 +70,8 @@ fn nothing_unknown_is_decoded() {
             assert_eq!(i.encode(), bytes[..n]);
         }
     }
-    // A shorter encoding of something known, and an instruction that is not used.
-    assert_eq!(Inst::decode(&[0x48, 0x8b, 0x45, 0xf8, 0, 0, 0, 0]), None);
+    // A longer encoding of something known, and an instruction that is not used.
+    assert_eq!(Inst::decode(&[0x48, 0x8b, 0x85, 0xf8, 0xff, 0xff, 0xff, 0]), None);
     assert_eq!(Inst::decode(&[0x90, 0x90]), None);
 }
 

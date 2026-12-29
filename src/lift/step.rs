@@ -57,6 +57,14 @@ impl Lifter<'_> {
     }
     /// The address of memory, or the slot that it is.
     pub(super) fn place(&mut self, m: Mem) -> Lift<Result<Value, i32>> {
+        let place = self.fixed(Mem { index: None, ..m })?;
+        let Some((i, scale)) = m.index else { return Ok(place) };
+        let Ok(p) = place else { return Err("an index into slots".into()) };
+        let i = self.number(i)?;
+        let by = code!(self.w, "mul i64 ", i, format!(", {scale}"));
+        Ok(Ok(code!(self.w, "getelementptr i8, ptr ", p, ", i64 ", by)))
+    }
+    fn fixed(&mut self, m: Mem) -> Lift<Result<Value, i32>> {
         if m.base == RSP {
             return Err("memory below the frame".into());
         }
@@ -194,23 +202,24 @@ impl Lifter<'_> {
         self.now.cells.remove(&Cell::Register(r));
     }
 
-    fn compare(&mut self, how: Flags, a: Value, b: Value) {
+    fn compare(&mut self, how: Flags, wide: bool, a: Value, b: Value) {
         let [x, y] = self.flags;
         self.w.set(x, a);
         self.w.set(y, b);
-        self.now.flags = Some(how);
+        self.now.flags = Some((how, wide));
     }
     pub(super) fn condition(&mut self, c: Cond) -> Lift<Value> {
-        let how = self.now.flags.ok_or("the flags are not known")?;
-        let [x, y] = self.flags.map(Value::Var);
+        let (how, wide) = self.now.flags.ok_or("the flags are not known")?;
+        let bits = if wide { 64 } else { 32 };
+        let [x, y] = self.flags.map(Value::Var).map(|v| self.lowest(v, bits));
         let name = match how {
             Flags::Add => "add",
             Flags::Sub => "sub",
             Flags::Multiply | Flags::MultiplyWide => "mul",
         };
         let over = |l: &mut Self, sign: &str| {
-            let pair = code!(l.w, format!("call {{ i64, i1 }} @llvm.{sign}{name}.with.overflow.i64(i64 "), &x, ", i64 ", &y, ")");
-            code!(l.w, "extractvalue { i64, i1 } ", pair, ", 1")
+            let pair = code!(l.w, format!("call {{ i{bits}, i1 }} @llvm.{sign}{name}.with.overflow.i{bits}(i{bits} "), &x, format!(", i{bits} "), &y, ")");
+            code!(l.w, format!("extractvalue {{ i{bits}, i1 }} "), pair, ", 1")
         };
         let test = match (c, how) {
             (Cond::Overflow | Cond::NoOverflow, _) | (Cond::Below | Cond::AboveEqual, Flags::Add) => {
@@ -233,16 +242,16 @@ impl Lifter<'_> {
             },
             _ => return Err("this flag is not followed after that instruction".into()),
         };
-        Ok(code!(self.w, format!("icmp {test} i64 "), x, ", ", y))
+        Ok(code!(self.w, format!("icmp {test} i{bits} "), x, ", ", y))
     }
 
-    fn binary(&mut self, op: Alu, to: Reg, other: (Kind, Value)) -> Lift<()> {
+    fn binary(&mut self, op: Alu, to: Reg, other: (Kind, Value), wide: bool) -> Lift<()> {
         let (kind, a) = self.read(Cell::Register(to))?;
         let (own, b) = other;
         // Pointers only ever have numbers added to them.
         let moved = match (op, kind, own) {
-            (Alu::Add, Kind::Pointer, Kind::Number) => Some((a.clone(), b.clone())),
-            (Alu::Add, Kind::Number, Kind::Pointer) => Some((b.clone(), a.clone())),
+            (Alu::Add, Kind::Pointer, Kind::Number) if wide => Some((a.clone(), b.clone())),
+            (Alu::Add, Kind::Number, Kind::Pointer) if wide => Some((b.clone(), a.clone())),
             (_, Kind::Number, Kind::Number) => None,
             _ => return Err("this is not done with pointers".into()),
         };
@@ -259,15 +268,26 @@ impl Lifter<'_> {
             Alu::Xor => "xor",
         };
         match op {
-            Alu::Add => self.compare(Flags::Add, a.clone(), b.clone()),
-            Alu::Sub | Alu::Compare => self.compare(Flags::Sub, a.clone(), b.clone()),
+            Alu::Add => self.compare(Flags::Add, wide, a.clone(), b.clone()),
+            Alu::Sub | Alu::Compare => self.compare(Flags::Sub, wide, a.clone(), b.clone()),
             _ => self.now.flags = None,
         }
         if op == Alu::Compare {
             return Ok(());
         }
-        let v = code!(self.w, format!("{name} i64 "), a, ", ", b);
+        self.compute(name, to, a, b, wide)
+    }
+    /// The lowest half counts if this is not `wide`, and the rest becomes zero.
+    fn compute(&mut self, name: &str, to: Reg, a: Value, b: Value, wide: bool) -> Lift<()> {
+        let bits = if wide { 64 } else { 32 };
+        let (a, b) = (self.lowest(a, bits), self.lowest(b, bits));
+        let v = code!(self.w, format!("{name} i{bits} "), a, ", ", b);
+        let v = self.extended(v, bits, false);
         self.write(to, Kind::Number, v)
+    }
+    fn multiply(&mut self, to: Reg, a: Value, b: Value, wide: bool) -> Lift<()> {
+        self.compare(Flags::Multiply, wide, a.clone(), b.clone());
+        self.compute("mul", to, a, b, wide)
     }
 
     /// Any instruction but those that end a block.
@@ -315,20 +335,22 @@ impl Lifter<'_> {
                 let k = self.e.constants[self.id].iter().position(|c| c.0 == at).ok_or("the address of something unknown")?;
                 self.write(to, Kind::Pointer, Value::Const(format!("@bytes.{}.{k}", self.id)))
             }
-            Inst::Binary(op, to, from) => {
+            Inst::Binary(op, to, from, wide) => {
                 let other = self.read(Cell::Register(from))?;
-                self.binary(op, to, other)
+                self.binary(op, to, other, wide)
             }
-            Inst::With(op, to, n) => self.binary(op, to, (Kind::Number, Value::from(i128::from(n)))),
-            Inst::Multiply(to, from) => {
+            Inst::With(op, to, n, wide) => self.binary(op, to, (Kind::Number, Value::from(i128::from(n))), wide),
+            Inst::Multiply(to, from, wide) => {
                 let (a, b) = (self.number(to)?, self.number(from)?);
-                self.compare(Flags::Multiply, a.clone(), b.clone());
-                let v = code!(self.w, "mul i64 ", a, ", ", b);
-                self.write(to, Kind::Number, v)
+                self.multiply(to, a, b, wide)
+            }
+            Inst::MultiplyBy(to, from, n, wide) => {
+                let a = self.number(from)?;
+                self.multiply(to, a, Value::from(i128::from(n)), wide)
             }
             Inst::MultiplyWide(by) => {
                 let (a, b) = (self.number(RAX)?, self.number(by)?);
-                self.compare(Flags::MultiplyWide, a.clone(), b.clone());
+                self.compare(Flags::MultiplyWide, true, a.clone(), b.clone());
                 let v = code!(self.w, "mul i64 ", a, ", ", b);
                 self.lose(RDX);
                 self.write(RAX, Kind::Number, v)
@@ -344,9 +366,16 @@ impl Lifter<'_> {
                 let v = self.extended(low, bits, signed);
                 self.write(to, Kind::Number, v)
             }
-            Inst::Shift(how, to) => {
-                let (v, by) = (self.number(to)?, self.number(RCX)?);
-                let by = code!(self.w, "and i64 ", by, ", 63");
+            Inst::Shift(..) | Inst::ShiftBy(..) => {
+                let (how, to, by) = match i {
+                    Inst::Shift(how, to) => {
+                        let by = self.number(RCX)?;
+                        (how, to, code!(self.w, "and i64 ", by, ", 63"))
+                    }
+                    Inst::ShiftBy(how, to, n @ 1..=63) => (how, to, Value::from(i128::from(n))),
+                    _ => return Err("a shift by this number".into()),
+                };
+                let v = self.number(to)?;
                 let name = match how {
                     Shift::Left => "shl",
                     Shift::Right => "lshr",

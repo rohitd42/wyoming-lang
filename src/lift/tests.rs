@@ -5,11 +5,11 @@ use crate::elf::executable;
 use crate::x64::{Cond, Mem, RAX, RCX, RDI, RDX};
 
 const SOURCE: &str = "fn f(x: u64) -> u64 { x } fn main() {}";
-const SLOT: Mem = Mem { base: RBP, plus: -8 };
+const SLOT: Mem = Mem::at(RBP, -8);
 
 /// Lifts this code in the place of `f`, with a frame of 32 bytes.
 fn lift(body: &[Item], regions: &[Region]) -> Lift<String> {
-    let start = [Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, 32)].map(Item::Inst);
+    let start = [Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, 32, true)].map(Item::Inst);
     let end = [Inst::Move(RSP, RBP), Inst::Pop(RBP), Inst::Return].map(Item::Inst);
     lift_all([&start, body, &end].concat(), regions)
 }
@@ -52,7 +52,7 @@ fn only_known_values_are_read() {
     refuses(lift(&body, &[]), "nothing is known");
     // Known on one of two ways only.
     let one = [
-        Item::Inst(Inst::With(Alu::Compare, RDI, 0)),
+        Item::Inst(Inst::With(Alu::Compare, RDI, 0, true)),
         Item::Branch(Cond::Equal, 0),
         Item::Inst(Inst::Move(RAX, RDI)),
         Item::Label(0),
@@ -63,30 +63,30 @@ fn only_known_values_are_read() {
 #[test]
 fn flags_come_from_a_known_instruction() {
     refuses_body(&[Inst::Flag(Cond::Equal, RAX)], "flags are not known");
-    refuses_body(&[Inst::With(Alu::Compare, RDI, 0), Inst::With(Alu::And, RDI, 1), Inst::Flag(Cond::Equal, RAX)], "flags are not known");
-    refuses_body(&[Inst::With(Alu::Add, RDI, 1), Inst::Flag(Cond::Less, RAX)], "not followed");
+    refuses_body(&[Inst::With(Alu::Compare, RDI, 0, true), Inst::With(Alu::And, RDI, 1, true), Inst::Flag(Cond::Equal, RAX)], "flags are not known");
+    refuses_body(&[Inst::With(Alu::Add, RDI, 1, true), Inst::Flag(Cond::Less, RAX)], "not followed");
     // Only the lowest byte is set, the rest is old.
-    refuses_body(&[Inst::With(Alu::Compare, RDI, 0), Inst::Flag(Cond::Equal, RAX)], "not a number");
+    refuses_body(&[Inst::With(Alu::Compare, RDI, 0, true), Inst::Flag(Cond::Equal, RAX)], "not a number");
 }
 
 #[test]
 fn the_frame_stays() {
-    refuses_body(&[Inst::With(Alu::Sub, RSP, 8)], "nothing is known");
+    refuses_body(&[Inst::With(Alu::Sub, RSP, 8, true)], "nothing is known");
     refuses_body(&[Inst::Move(RBP, RDI)], "the frame moves");
     refuses_body(&[Inst::Push(RDI)], "no place here");
     refuses_body(&[Inst::Return], "no place here");
     refuses_body(&[Inst::Syscall], "no place here");
     refuses(lift_all(insts(&[Inst::Move(RAX, RDI), Inst::Return, Inst::Return]), &[]), "does not start");
     for n in [-8, MAX_FRAME as i32 + 8] {
-        refuses(lift_all(insts(&[Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, n), Inst::Trap]), &[]), "does not start");
+        refuses(lift_all(insts(&[Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, n, true), Inst::Trap]), &[]), "does not start");
     }
     // Leaving without giving back what was in rbp.
-    refuses(lift_all(insts(&[Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, 0), Inst::Move(RAX, RDI), Inst::Move(RSP, RBP), Inst::Return]), &[]), "unknown way");
+    refuses(lift_all(insts(&[Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, 0, true), Inst::Move(RAX, RDI), Inst::Move(RSP, RBP), Inst::Return]), &[]), "unknown way");
 }
 
 #[test]
 fn memory_is_inside_of_the_frame() {
-    let store = |base, plus, size| Inst::Store { to: Mem { base, plus }, from: RDI, size };
+    let store = |base, plus, size| Inst::Store { to: Mem::at(base, plus), from: RDI, size };
     refuses_body(&[store(RBP, 0, 8)], "outside of the frame");
     refuses_body(&[store(RBP, 8, 8)], "outside of the frame");
     refuses_body(&[store(RBP, -40, 8)], "outside of the frame");
@@ -123,5 +123,5 @@ fn jumps_and_calls_go_where_they_may() {
     // Into the middle of an instruction: other bytes, so another meaning.
     refuses_body(&[Inst::Jump(3), Inst::Set(RAX, 0xffff_ffff_ffff_ffff)], "unknown instruction");
     // The code does not end.
-    refuses(lift_all(insts(&[Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, 0), Inst::Move(RAX, RDI)]), &[]), "into the next function");
+    refuses(lift_all(insts(&[Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, 0, true), Inst::Move(RAX, RDI)]), &[]), "into the next function");
 }

@@ -44,7 +44,7 @@ pub enum Cell {
     Slot(i32),
 }
 
-/// The instruction that set the flags. Its operands are kept in variables.
+/// The instruction that set the flags. Its operands are kept in variables, all 64 bits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Flags {
     Add,
@@ -57,7 +57,8 @@ enum Flags {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Known {
     cells: BTreeMap<Cell, Kind>,
-    flags: Option<Flags>,
+    /// Also whether it was about 64 bits.
+    flags: Option<(Flags, bool)>,
 }
 impl Known {
     /// Keeps what holds on both ways.
@@ -162,7 +163,7 @@ fn prologue(e: &Executable, start: u64, end: u64) -> Lift<(i32, u64)> {
     let (second, at) = decode(e, at, end)?;
     let (third, at) = decode(e, at, end)?;
     match (first, second, third) {
-        (Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, n)) if n >= 0 && n as u64 <= MAX_FRAME => Ok((n, at)),
+        (Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, n, true)) if n >= 0 && n as u64 <= MAX_FRAME => Ok((n, at)),
         _ => Err(format!("the function at {start:#x} does not start as it should")),
     }
 }
@@ -354,7 +355,7 @@ impl<'a> Lifter<'a> {
         match cell {
             Cell::Register(RSP | RBP) => Err("the frame moves".into()),
             Cell::Register(_) => Ok(()),
-            Cell::Slot(at) => match self.place(crate::x64::Mem { base: RBP, plus: at })? {
+            Cell::Slot(at) => match self.place(crate::x64::Mem::at(RBP, at))? {
                 Err(_) => Ok(()),
                 Ok(_) => Err("a slot in the memory of a variable".into()),
             },
