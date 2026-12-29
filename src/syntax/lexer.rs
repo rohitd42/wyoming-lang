@@ -6,6 +6,8 @@ use super::{Res, err};
 pub enum Token {
     Name(String),
     Int(i128, Option<String>),
+    /// As it is written, without underscores.
+    Float(String, Option<String>),
     Bytes(Vec<u8>),
     /// An operator or bracket.
     Sign(&'static str),
@@ -61,7 +63,19 @@ pub fn lex(text: &str) -> Res<Vec<(u32, Token)>> {
             i = end + 1;
             out.push((line, Token::Int(i128::from(c), Some("u8".into()))));
         } else if b.is_ascii_digit() {
-            let word: String = bytes[i..].iter().take_while(|b| is_word(**b)).map(|b| *b as char).collect();
+            let is_field = matches!(out.last(), Some((_, Token::Sign("."))));
+            let mut word: String = bytes[i..].iter().take_while(|b| is_word(**b)).map(|b| *b as char).collect();
+            // A point only belongs to a number with a digit behind it.
+            let rest = &bytes[i + word.len()..];
+            if !is_field && rest.first() == Some(&b'.') && rest.get(1).is_some_and(u8::is_ascii_digit) {
+                word.push('.');
+                word.extend(rest[1..].iter().take_while(|b| is_word(**b)).map(|b| *b as char));
+            }
+            if let (Some('e' | 'E'), Some(s @ (b'-' | b'+'))) = (word.chars().last(), bytes.get(i + word.len())) && !word.starts_with("0x") {
+                word.push(*s as char);
+                let from = i + word.len();
+                word.extend(bytes[from..].iter().take_while(|b| is_word(**b)).map(|b| *b as char));
+            }
             i += word.len();
             out.push((line, number(&word).map_or_else(|| err(line, format!("{word} is not a number")), Ok)?));
         } else if is_word(b) {
@@ -90,6 +104,17 @@ fn escaped(c: Option<&u8>) -> Option<u8> {
     })
 }
 fn number(word: &str) -> Option<Token> {
+    // What comes behind the first digits. Those of `0x1f` end at the `x`.
+    let rest = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+    if rest.starts_with(['.', 'e', 'E', 'f']) {
+        let (digits, ty) = match word.find('f') {
+            Some(at) => (&word[..at], Some(word[at..].to_string())),
+            None => (word, None),
+        };
+        let digits = digits.replace('_', "");
+        let fine = digits.parse::<f64>().is_ok() && ty.as_deref().is_none_or(|t| t == "f32" || t == "f64");
+        return fine.then_some(Token::Float(digits, ty));
+    }
     let (word, ty) = match word.find(['u', 'i']) {
         Some(at) => (&word[..at], Some(word[at..].to_string())),
         None => (word, None),

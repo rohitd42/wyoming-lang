@@ -12,6 +12,7 @@ mod tests;
 pub use expr::bytes;
 pub use items::{Known, Lemma, Obligation};
 
+use crate::float::{FloatOp, word};
 use crate::logic::*;
 use crate::lower::Module;
 use crate::mir::{IntTy, MAX_ELEMENTS, Ty};
@@ -41,6 +42,10 @@ pub struct Specs<'a> {
     pub module: &'a Module,
     adts: RefCell<HashMap<u32, Sort>>,
     unit: Sort,
+    /// A float is a value of its own kind, with its bits inside.
+    pub floats: [Sort; 2],
+    /// What operations on floats give. There are no definitions.
+    operations: RefCell<HashMap<(FloatOp, bool), u32>>,
     functions: HashMap<String, u32>,
     /// For types that contain themselves: the function that says what `typed` does.
     valid: HashMap<u32, u32>,
@@ -50,13 +55,31 @@ pub struct Specs<'a> {
 impl<'a> Specs<'a> {
     pub fn new(module: &'a Module) -> Specs<'a> {
         let unit = declare_data(Data { name: "()".into(), variants: vec![("()".into(), vec![])] });
-        Specs { module, adts: RefCell::default(), unit, functions: HashMap::new(), valid: HashMap::new(), lemmas: HashMap::new() }
+        let floats = ["f32", "f64"].map(|n| declare_data(Data { name: n.into(), variants: vec![(n.into(), vec![("bits".into(), Sort::Int)])] }));
+        Specs { module, adts: RefCell::default(), unit, floats, operations: RefCell::default(), functions: HashMap::new(), valid: HashMap::new(), lemmas: HashMap::new() }
+    }
+
+    /// What an operation on floats gives.
+    pub fn float(&self, op: FloatOp, wide: bool, args: &[Term]) -> Term {
+        // Rounding a number once gives the same, whatever type it came in.
+        let op = if op == FloatOp::FromUnsigned { FloatOp::FromSigned } else { op };
+        match op {
+            FloatOp::Bits => return field(args[0], 0, 0),
+            FloatOp::FromBits => return ctor(&self.floats[usize::from(wide)], 0, args.to_vec()),
+            _ => {}
+        }
+        let id = *self.operations.borrow_mut().entry((op, wide)).or_insert_with(|| {
+            let params = args.iter().zip(["a", "b"]).map(|(a, n)| var(n, a.sort())).collect();
+            declare_function(&format!("{op:?}{}", if wide { 64 } else { 32 }), params, self.sort(&op.result(wide)))
+        });
+        apply(id, args.to_vec())
     }
 
     pub fn sort(&self, ty: &Ty) -> Sort {
         match ty {
             Ty::Int(_) => Sort::Int,
             Ty::Bool => Sort::Bool,
+            Ty::Float(wide) => self.floats[usize::from(*wide)].clone(),
             Ty::Unit => self.unit.clone(),
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Vec(t) => Sort::seq(self.sort(t)),
             Ty::Ref(_, t) | Ty::Box(t) => self.sort(t),
@@ -90,6 +113,10 @@ impl<'a> Specs<'a> {
                 ("int", []) => (Sort::Int, None),
                 ("bool", []) => (Sort::Bool, None),
                 ("Seq", [of]) => (Sort::seq(self.named_sort(line, of)?.0), None),
+                ("f32" | "f64", []) => {
+                    let ty = Ty::Float(show_ty(t) == "f64");
+                    (self.sort(&ty), Some(ty))
+                }
                 (n, []) if IntTy::named(n).is_some() => (Sort::Int, IntTy::named(n).map(Ty::Int)),
                 _ => {
                     let name = show_ty(t);
@@ -115,6 +142,7 @@ impl<'a> Specs<'a> {
         match ty {
             Ty::Int(i) => in_range(t, *i),
             Ty::Bool => vec![],
+            Ty::Float(wide) => in_range(field(t, 0, 0), word(*wide)),
             Ty::Unit => vec![eq(t, self.unit())],
             Ty::Ref(_, of) | Ty::Box(of) => self.typed_at(t, of, depth),
             Ty::Vec(of) => {

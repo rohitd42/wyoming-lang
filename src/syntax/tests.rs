@@ -75,3 +75,16 @@ fn bytes_can_be_written_as_letters() {
         assert!(one(text).is_err(), "{text}");
     }
 }
+
+#[test]
+fn numbers_with_a_point() {
+    let all = |text: &str| crate::syntax::lexer::lex(text).map(|t| t.into_iter().map(|t| format!("{:?}", t.1)).collect::<Vec<_>>().join(" "));
+    assert_eq!(all("1.5").unwrap(), "Float(\"1.5\", None) End");
+    assert_eq!(all("1_0.25e-3f32").unwrap(), "Float(\"10.25e-3\", Some(\"f32\")) End");
+    assert_eq!(all("2f64 1e9").unwrap(), "Float(\"2\", Some(\"f64\")) Float(\"1e9\", None) End");
+    // These are something else.
+    assert_eq!(all("0..3").unwrap(), all("0 .. 3").unwrap());
+    assert_eq!(all("1.max").unwrap(), all("1 . max").unwrap());
+    assert_eq!(all("0xe5f3").unwrap(), "Int(58867, None) End");
+    assert!(all("1e").is_err() && all("1.5u8").is_err());
+}

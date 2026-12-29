@@ -2,6 +2,7 @@
 
 use super::body::Cx;
 use super::*;
+use crate::float::{self, FloatOp};
 use crate::mir::{Act, End, Named, Operand, Place, Promises, Proj, Rvalue, USIZE};
 use crate::syntax::{BinOp, Block, Closure, Function, Param};
 
@@ -43,6 +44,13 @@ impl Cx<'_> {
                 self.emit(id, args)
             }
             [of, name] => {
+                if let ("f64" | "f32", "from_bits", [Arg::Expr(x)]) = (of.as_str(), name.as_str(), args.clone().collect::<Vec<_>>().as_slice()) {
+                    let wide = of == "f64";
+                    let bits = Ty::Int(float::word(wide));
+                    let (x, ty) = self.expr(x, Some(&bits))?;
+                    let x = self.coerce(x, ty, &bits)?;
+                    return Ok(self.compute(FloatOp::FromBits, wide, vec![x]));
+                }
                 if ["Box", "Vec"].contains(&of.as_str()) && !self.l.module.types.contains_key(of) {
                     return self.new_on_heap(of, name, args.collect(), want);
                 }
@@ -118,6 +126,18 @@ impl Cx<'_> {
         self.line = line;
         match (&ty, name, args) {
             (Ty::Array(..) | Ty::Slice(_), "len", []) => return Ok((self.length(&place), Ty::Int(USIZE))),
+            (Ty::Float(wide), "sqrt" | "abs" | "to_bits" | "is_nan", []) => {
+                let a = Operand::Copy(place);
+                return Ok(match name {
+                    "sqrt" => self.compute(FloatOp::Sqrt, *wide, vec![a]),
+                    "to_bits" => self.compute(FloatOp::Bits, *wide, vec![a]),
+                    "abs" => self.with_sign(BinOp::BitAnd, a, *wide)?,
+                    _ => {
+                        let (same, _) = self.compute(FloatOp::Equal, *wide, vec![a.clone(), a]);
+                        (Operand::Copy(self.temp(Ty::Bool, Rvalue::Un(UnOp::Not, same)).into()), Ty::Bool)
+                    }
+                });
+            }
             (Ty::Vec(_), "len", []) => return Ok((self.length(&place.then(Proj::Open)), Ty::Int(USIZE))),
             (Ty::Vec(of), "push", [x]) => {
                 let (x, found) = self.expr(x, Some(of))?;

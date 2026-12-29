@@ -3,21 +3,22 @@
 use super::body::Cx;
 use super::matching::Joined;
 use super::*;
-use crate::mir::{Act, End, I32, Named, Operand, Place, Proj, Rvalue, U8, USIZE};
+use crate::float::{self, FloatOp};
+use crate::mir::{Act, End, I32, I64, Named, Operand, Place, Proj, Rvalue, U8, U64, USIZE};
 use crate::syntax::BinOp;
 
 /// Whether evaluating this changes nothing and cannot panic, so that it does not matter
 /// if it happens a bit early or late.
 fn is_simple(e: &Expr) -> bool {
     match &e.kind {
-        Kind::Int(..) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Path(..) => true,
+        Kind::Int(..) | Kind::Float(..) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Path(..) => true,
         Kind::Field(a, _) | Kind::Unary(UnOp::Deref, a) | Kind::Ref(_, a) => is_simple(a),
         _ => false,
     }
 }
 pub fn is_literal(e: &Expr) -> bool {
     match &e.kind {
-        Kind::Int(_, None) => true,
+        Kind::Int(_, None) | Kind::Float(_, None) => true,
         Kind::Unary(UnOp::Neg | UnOp::Not, a) => is_literal(a),
         Kind::Binary(_, a, b) => is_literal(a) && is_literal(b),
         _ => false,
@@ -39,6 +40,15 @@ impl Cx<'_> {
                 };
                 if ty.holds(*n) { Ok((Operand::Int(*n, ty), Ty::Int(ty))) } else { self.fail(format!("{n} does not fit into {ty}")) }
             }
+            Kind::Float(text, suffix) => {
+                let wide = match (suffix, want) {
+                    (Some(s), _) => s == "f64",
+                    (None, Some(Ty::Float(wide))) => *wide,
+                    _ => true,
+                };
+                let Some(bits) = float::parse(text, wide) else { return self.fail(format!("{text} is not a number")) };
+                Ok((Operand::Float(bits, wide), Ty::Float(wide)))
+            }
             Kind::Bool(b) => Ok((Operand::Bool(*b), Ty::Bool)),
             Kind::Bytes(b) => {
                 let ty = Ty::Ref(false, Rc::new(Ty::Slice(Rc::new(Ty::Int(U8)))));
@@ -46,7 +56,7 @@ impl Cx<'_> {
                 Ok((self.used(t), ty))
             }
             Kind::Path(p, _) if p.len() == 1 && self.lookup(&p[0]).is_none() => match self.l.module.consts.get(&p[0]) {
-                Some(&n) => self.expr(&Expr { line: e.line, kind: Kind::Int(n, None) }, want),
+                Some((n, ty)) => Ok((Operand::Int(*n, *ty), Ty::Int(*ty))),
                 None => self.fail(format!("unknown name '{}'", p[0])),
             },
             Kind::Path(p, types) if p.len() == 2 => self.build(&p[0], Some(&p[1]), types, &[], want),
@@ -62,7 +72,8 @@ impl Cx<'_> {
                 let (a, ty) = self.expr(a, want)?;
                 match ty {
                     Ty::Int(t) if t.signed => self.arithmetic(BinOp::Sub, Operand::Int(0, t), a, t),
-                    _ => self.fail("only signed integers can be negated"),
+                    Ty::Float(wide) => self.with_sign(BinOp::BitXor, a, wide),
+                    _ => self.fail("only floats and signed integers can be negated"),
                 }
             }
             Kind::Unary(op, a) => {
@@ -73,11 +84,15 @@ impl Cx<'_> {
                 }
             }
             Kind::Binary(op, a, b) => self.binary(*op, a, b, want),
-            Kind::Ref(m, a) => self.reference(*m, a),
+            Kind::Ref(m, a) => self.reference(*m, a, want),
             Kind::Cast(a, to) => {
                 let subst = self.subst.clone();
-                let Ty::Int(to) = self.l.ty(e.line, to, &subst)? else { return self.fail("'as' only makes integers") };
+                let to = self.l.ty(e.line, to, &subst)?;
                 let (a, ty) = self.expr(a, None)?;
+                if matches!((&ty, &to), (Ty::Float(_), _) | (_, Ty::Float(_))) {
+                    return self.cast_float(a, &ty, &to);
+                }
+                let Ty::Int(to) = to else { return self.fail("'as' only makes numbers") };
                 if !matches!(ty, Ty::Int(_) | Ty::Bool) {
                     return self.fail(format!("'as' does not work on {}", self.show(&ty)));
                 }
@@ -97,7 +112,16 @@ impl Cx<'_> {
             Kind::AssignOp(op, to, value) => {
                 let hint = self.type_hint(to);
                 let (value, ty, place, want) = self.both_sides(to, value, hint)?;
-                let Ty::Int(int) = want else { return self.fail("this only works on integers") };
+                let int = match want {
+                    Ty::Int(int) => int,
+                    Ty::Float(wide) => {
+                        let value = self.coerce(value, ty, &want)?;
+                        let (r, _) = self.float(*op, Operand::Copy(place.clone()), value, wide)?;
+                        self.assign(place, Rvalue::Use(r));
+                        return unit;
+                    }
+                    _ => return self.fail("this only works on numbers"),
+                };
                 let shift = matches!(op, BinOp::Shl | BinOp::Shr);
                 if want != ty && !shift {
                     self.guess_again(&Operand::Copy(place.clone()), &ty);
@@ -385,7 +409,7 @@ impl Cx<'_> {
         Ok(())
     }
 
-    fn reference(&mut self, m: bool, e: &Expr) -> Res<Value> {
+    fn reference(&mut self, m: bool, e: &Expr, want: Option<&Ty>) -> Res<Value> {
         if let Kind::Range(base, from, to) = &e.kind {
             let (p, ty) = self.elements(base)?;
             let (Ty::Array(of, _) | Ty::Slice(of)) = ty else { return self.fail(format!("a {} has no parts", self.show(&ty))) };
@@ -415,7 +439,16 @@ impl Cx<'_> {
             let t = self.temp(ty.clone(), Rvalue::Slice(m, p, from, to));
             return Ok((self.used(t), ty));
         }
-        let (p, ty) = self.place_of(e)?;
+        // An array in place knows what it is of.
+        let array = matches!(e.kind, Kind::Array(_) | Kind::Repeat(..));
+        let (p, ty) = if let (true, Some(Ty::Ref(_, t))) = (array, want) {
+            // Its length does not matter here.
+            let hint = if let Ty::Slice(of) = &**t { Ty::Array(of.clone(), 0) } else { (**t).clone() };
+            let (v, ty) = self.expr(e, Some(&hint))?;
+            (self.temp(ty.clone(), Rvalue::Use(v)).into(), ty)
+        } else {
+            self.place_of(e)?
+        };
         if ty.is_ref() {
             return self.fail("references to references are not supported yet; use '&*x'");
         }
@@ -464,6 +497,9 @@ impl Cx<'_> {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let ((a, b), ty) = self.same_type(a, b, None)?;
                 self.line = line;
+                if let Ty::Float(wide) = ty {
+                    return self.float(op, a, b, wide);
+                }
                 let works = matches!(ty, Ty::Int(_)) || ty == Ty::Bool && matches!(op, BinOp::Eq | BinOp::Ne);
                 if !works {
                     return self.fail(format!("this does not work on {}", self.show(&ty)));
@@ -486,12 +522,84 @@ impl Cx<'_> {
                 self.line = line;
                 match (op, &ty) {
                     (_, Ty::Int(t)) => self.arithmetic(op, a, b, *t),
+                    (_, Ty::Float(wide)) => self.float(op, a, b, *wide),
                     (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, Ty::Bool) => {
                         Ok((Operand::Copy(self.temp(Ty::Bool, Rvalue::Bin(op, a, b)).into()), ty))
                     }
                     _ => self.fail(format!("this does not work on {}", self.show(&ty))),
                 }
             }
+        }
+    }
+
+    /// One operation on floats.
+    pub fn compute(&mut self, op: FloatOp, wide: bool, xs: Vec<Operand>) -> Value {
+        let ty = op.result(wide);
+        (Operand::Copy(self.temp(ty.clone(), Rvalue::Float(op, wide, xs)).into()), ty)
+    }
+    fn float(&mut self, op: BinOp, a: Operand, b: Operand, wide: bool) -> Res<Value> {
+        let (op, xs) = match op {
+            BinOp::Gt | BinOp::Ge => (op.mirrored(), vec![b, a]),
+            _ => (op, vec![a, b]),
+        };
+        let own = match op {
+            BinOp::Add => FloatOp::Add,
+            BinOp::Sub => FloatOp::Sub,
+            BinOp::Mul => FloatOp::Mul,
+            BinOp::Div => FloatOp::Div,
+            BinOp::Lt => FloatOp::Less,
+            BinOp::Le => FloatOp::AtMost,
+            BinOp::Eq | BinOp::Ne => FloatOp::Equal,
+            _ => return self.fail(format!("this does not work on {}", self.show(&Ty::Float(wide)))),
+        };
+        let (v, ty) = self.compute(own, wide, xs);
+        if op == BinOp::Ne {
+            return Ok((Operand::Copy(self.temp(Ty::Bool, Rvalue::Un(UnOp::Not, v)).into()), ty));
+        }
+        Ok((v, ty))
+    }
+    /// Changes the sign, or takes it away.
+    pub fn with_sign(&mut self, op: BinOp, a: Operand, wide: bool) -> Res<Value> {
+        let (int, sign) = (float::word(wide), float::sign(wide));
+        let sign = if op == BinOp::BitXor { sign } else { int.max() - sign };
+        let (bits, ty) = self.compute(FloatOp::Bits, wide, vec![a]);
+        let bits = self.temp(ty, Rvalue::Bin(op, bits, Operand::Int(sign, int)));
+        Ok(self.compute(FloatOp::FromBits, wide, vec![Operand::Copy(bits.into())]))
+    }
+    fn cast_float(&mut self, a: Operand, from: &Ty, to: &Ty) -> Res<Value> {
+        match (from, to) {
+            _ if from == to => Ok((a, to.clone())),
+            (Ty::Float(_), Ty::Float(wide)) => Ok(self.compute(FloatOp::Convert, *wide, vec![a])),
+            (Ty::Int(t), Ty::Float(wide)) => {
+                let (op, whole) = if t.bits == 64 && !t.signed { (FloatOp::FromUnsigned, U64) } else { (FloatOp::FromSigned, I64) };
+                let a = if *t == whole { a } else { Operand::Copy(self.temp(Ty::Int(whole), Rvalue::Cast(a, whole)).into()) };
+                Ok(self.compute(op, *wide, vec![a]))
+            }
+            (Ty::Float(wide), Ty::Int(t)) => {
+                let a = if *wide { a } else { self.compute(FloatOp::Convert, true, vec![a]).0 };
+                let whole = if t.signed || t.bits < 64 { I64 } else { U64 };
+                let op = if whole == I64 { FloatOp::ToSigned } else { FloatOp::ToUnsigned };
+                let (n, ty) = self.compute(op, true, vec![a]);
+                if *t == whole {
+                    return Ok((n, ty));
+                }
+                // The closest number that fits.
+                let out = self.temp(ty.clone(), Rvalue::Use(n.clone()));
+                if t.bits < 64 {
+                    for (least, op) in [(t.min(), BinOp::Lt), (t.max(), BinOp::Gt)] {
+                        let limit = Operand::Int(least, whole);
+                        let beyond = self.temp(Ty::Bool, Rvalue::Bin(op, n.clone(), limit.clone()));
+                        let (change, next) = (self.new_block(), self.new_block());
+                        self.branch(Operand::Copy(beyond.into()), change, next);
+                        self.go_on_in(change);
+                        self.assign(out, Rvalue::Use(limit));
+                        self.end(End::Goto(next));
+                        self.go_on_in(next);
+                    }
+                }
+                Ok((Operand::Copy(self.temp(Ty::Int(*t), Rvalue::Cast(Operand::Copy(out.into()), *t)).into()), Ty::Int(*t)))
+            }
+            _ => self.fail(format!("'as' does not make {} from {}", self.show(to), self.show(from))),
         }
     }
 

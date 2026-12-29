@@ -152,6 +152,10 @@ impl Parser {
                 self.at += 1;
                 Kind::Int(n, t)
             }
+            Token::Float(n, t) => {
+                self.at += 1;
+                Kind::Float(n, t)
+            }
             Token::Bytes(s) => {
                 self.at += 1;
                 Kind::Bytes(s)

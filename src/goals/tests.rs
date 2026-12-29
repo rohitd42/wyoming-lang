@@ -157,3 +157,25 @@ fn types_that_contain_themselves() {
     no("struct Loop { next: Box<Loop> }", "no value");
     no("enum Never {} fn f(v: Vec<Never>) { drop(v); }", "needs a variant");
 }
+
+#[test]
+fn floats_are_known_by_what_made_them() {
+    yes("fn f(a: f64, b: f64) -> f64 ensures { result == a * b + 1.5 } { let c = a * b; c + 1.5 }");
+    yes("fn f(a: f32) -> f64 ensures { result == (a as f64) / 2.0 } { let b = a as f64; b / 2.0 }");
+    yes("fn f(a: f64, b: f64) -> f64 ensures { a < b ==> result == a, !(a < b) ==> result == b } { if a < b { a } else { b } }");
+    yes("fn f(a: f64) -> bool ensures { result == !(a >= 0.0) } { !(0.0 <= a) }");
+    yes("fn f(a: f64) -> f64 ensures { result == -a } { -a }");
+    yes("fn f(n: u8) -> f32 ensures { result == n as f32 } { n as f32 }");
+    yes("fn f(a: f64) -> u8 ensures { result <= 255 } { a as u8 }");
+    yes("fn f(a: f64) -> f64 ensures { result == sqrt(a) } { a.sqrt() }");
+    yes("#[total] fn f(a: &[f64]) -> f64 { let mut s = 0.0; for i in 0..a.len() { s += a[i]; } s }");
+    // Rounding, NaN and the two zeros: none of these hold.
+    no("fn f(a: f64, b: f64) -> f64 ensures { result == b + a } { a + b }", "ensures");
+    no("fn f(a: f64) -> f64 ensures { result == a } { a + 0.0 }", "ensures");
+    no("fn f(a: f64) -> bool ensures { result } { a == a }", "ensures");
+    no("fn f(a: f64, b: f64) ensures { a < b || b <= a } { }", "ensures");
+    no("fn f(a: f64, b: f64) -> bool ensures { result == (a == b) } { a == b }", "ensures");
+    no("fn f(a: f64) -> f32 { a }", "expected f32");
+    no("fn f(a: f64) -> f64 { a + 1 }", "expected f64");
+    no("fn f(a: f64) -> f64 { a % 2.0 }", "does not work on f64");
+}

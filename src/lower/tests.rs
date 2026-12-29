@@ -124,3 +124,11 @@ fn only_locals_are_followed() {
     shows(text, "f", &["_3 = _1.*.0.0.0.0", "_3.*[_"]);
     shows(text, "g", &["Len(_2.*)"]);
 }
+
+#[test]
+fn constants_keep_their_type() {
+    let lower = |text: &str| crate::driver::module(text).map(|_| ()).map_err(|e| e.text);
+    assert_eq!(lower("const N: u64 = 5; fn f() -> u64 { let n = N; n } fn main() { for i in 0..N { f(); } }"), Ok(()));
+    assert_eq!(lower("const N: u64 = 5; fn f() -> u8 { N }"), Err("expected u8, found u64".into()));
+    assert_eq!(lower("const N: u64 = 5; const M: u64 = N + 1; fn f() -> i32 { let n = M; n }"), Err("expected i32, found u64".into()));
+}

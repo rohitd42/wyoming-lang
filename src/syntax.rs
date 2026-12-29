@@ -62,6 +62,18 @@ pub enum BinOp {
     Implies,
     Join,
 }
+impl BinOp {
+    /// The comparison that says the same with its sides swapped.
+    pub fn mirrored(self) -> BinOp {
+        match self {
+            BinOp::Lt => BinOp::Gt,
+            BinOp::Gt => BinOp::Lt,
+            BinOp::Le => BinOp::Ge,
+            BinOp::Ge => BinOp::Le,
+            op => op,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnOp {
@@ -81,6 +93,8 @@ type Sub = Rc<Expr>;
 pub enum Kind {
     /// With the type it names at the end, as in `1u8`.
     Int(i128, Option<String>),
+    /// As it is written, so that it is rounded only once.
+    Float(String, Option<String>),
     Bool(bool),
     Bytes(Vec<u8>),
     /// `a`, `Enum::Variant` or `function::<T>`.

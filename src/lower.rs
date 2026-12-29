@@ -20,7 +20,7 @@ pub struct Module {
     /// In the order of the file.
     pub specs: Vec<Rc<SpecFunction>>,
     pub lemmas: Vec<Rc<Lemma>>,
-    pub consts: HashMap<String, i128>,
+    pub consts: HashMap<String, (i128, IntTy)>,
     pub types: HashMap<String, Rc<TypeDef>>,
     /// Generic functions nobody uses, whose bodies have not been looked at.
     pub unused: Vec<(u32, String)>,
@@ -127,7 +127,7 @@ impl Lowerer {
                     if !ty.holds(n) {
                         return err(*line, format!("{n} is not a {ty}"));
                     }
-                    self.module.consts.insert(name.clone(), n);
+                    self.module.consts.insert(name.clone(), (n, ty));
                 }
                 Item::Impl(_) => {}
             }
@@ -192,7 +192,7 @@ impl Lowerer {
         use syntax::BinOp::*;
         Ok(match &e.kind {
             Kind::Int(n, _) => *n,
-            Kind::Path(p, _) if p.len() == 1 && self.module.consts.contains_key(&p[0]) => self.module.consts[&p[0]],
+            Kind::Path(p, _) if p.len() == 1 && self.module.consts.contains_key(&p[0]) => self.module.consts[&p[0]].0,
             Kind::Unary(UnOp::Neg, a) => -self.constant(a)?,
             Kind::Binary(op, a, b) => {
                 let (a, b) = (self.constant(a)?, self.constant(b)?);
@@ -233,6 +233,9 @@ impl Lowerer {
                 }
                 if n == "bool" {
                     return Ok(Ty::Bool);
+                }
+                if (n == "f64" || n == "f32") && args.is_empty() {
+                    return Ok(Ty::Float(n == "f64"));
                 }
                 if let Some(t) = IntTy::named(n) {
                     return Ok(Ty::Int(t));
@@ -416,7 +419,7 @@ fn is_finite(ty: &Ty, adts: &[bool]) -> bool {
         Ty::Adt(id) => adts[*id as usize],
         Ty::Array(_, 0) => true,
         Ty::Array(t, _) | Ty::Ref(_, t) | Ty::Box(t) => is_finite(t, adts),
-        Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Slice(_) | Ty::Vec(_) => true,
+        Ty::Int(_) | Ty::Bool | Ty::Float(_) | Ty::Unit | Ty::Slice(_) | Ty::Vec(_) => true,
     }
 }
 

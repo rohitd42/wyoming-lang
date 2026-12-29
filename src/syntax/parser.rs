@@ -58,6 +58,7 @@ impl Parser {
             Token::Name(n) => format!("'{n}'"),
             Token::Sign(s) => format!("'{s}'"),
             Token::Int(n, _) => n.to_string(),
+            Token::Float(n, _) => n.clone(),
             Token::Bytes(_) => "text".into(),
             Token::End => "the end of the file".into(),
         };

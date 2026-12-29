@@ -1,6 +1,7 @@
 //! Expressions of contracts and proofs.
 
 use super::*;
+use crate::float;
 use crate::syntax::{BinOp, Block, Kind, Pattern, Stmt, UnOp};
 
 impl Specs<'_> {
@@ -25,6 +26,7 @@ impl Specs<'_> {
         };
         Ok(match &e.kind {
             Kind::Int(n, _) => int(*n),
+            Kind::Float(text, suffix) => self.literal(line, text, suffix.as_deref(), want)?,
             Kind::Bool(b) => boolean(*b),
             Kind::Bytes(b) => bytes(b),
             Kind::Path(p, _) if p.len() == 1 => {
@@ -36,7 +38,7 @@ impl Specs<'_> {
                         None => return err(line, format!("say '{name}.old' or '{name}.new' here")),
                     },
                     None => match self.module.consts.get(name) {
-                        Some(n) => int(*n),
+                        Some((n, _)) => int(*n),
                         None => return err(line, format!("unknown name '{name}'")),
                     },
                 }
@@ -96,6 +98,17 @@ impl Specs<'_> {
                 }
                 match (path[0].as_str(), args.as_slice()) {
                     ("len", [s]) => len(sequence(s, None)?),
+                    ("sqrt", [x]) => {
+                        let x = go(x, want)?;
+                        let Some(wide) = self.is_float(x) else { return err(line, "only floats have a root here") };
+                        self.float(FloatOp::Sqrt, wide, &[x])
+                    }
+                    // As in a program: false for a NaN, and true for both zeros.
+                    ("float_eq", [a, b]) => {
+                        let (x, y) = self.pair(a, b, &go, &of_sort)?;
+                        let Some(wide) = self.is_float(x) else { return err(line, "'float_eq' compares floats") };
+                        self.float(FloatOp::Equal, wide, &[x, y])
+                    }
                     ("height", [x]) => {
                         let x = go(x, None)?;
                         if !matches!(x.sort(), Sort::Data(_) | Sort::Seq(_)) {
@@ -123,8 +136,31 @@ impl Specs<'_> {
             }
             // A reference is as good as what it points to, and all integers are numbers.
             Kind::Unary(UnOp::Deref, x) | Kind::Ref(_, x) => go(x, want)?,
-            Kind::Cast(x, _) => number(x)?,
-            Kind::Unary(UnOp::Neg, x) => neg(number(x)?),
+            Kind::Cast(x, to) => {
+                let x = go(x, None)?;
+                let to = if let TyExpr::Name(n, _) = to { n.as_str() } else { "" };
+                match (self.is_float(x), to) {
+                    (Some(from), "f32" | "f64") if from == (to == "f64") => x,
+                    (Some(_), "f32" | "f64") => self.float(FloatOp::Convert, to == "f64", &[x]),
+                    (Some(true), "i64") => self.float(FloatOp::ToSigned, true, &[x]),
+                    (Some(true), "u64" | "usize") => self.float(FloatOp::ToUnsigned, true, &[x]),
+                    (Some(_), _) => return err(line, "in contracts, only an f64 can become an integer, of 64 bits"),
+                    (None, "f32" | "f64") if x.sort() == Sort::Int => self.float(FloatOp::FromSigned, to == "f64", &[x]),
+                    _ if x.sort() == Sort::Int => x,
+                    _ => return err(line, format!("expected a number, found {}", show(&x.sort()))),
+                }
+            }
+            Kind::Unary(UnOp::Neg, x) => {
+                let x = go(x, want)?;
+                match self.is_float(x) {
+                    Some(wide) => {
+                        let flipped = bits(Op::BitXor, self.float(FloatOp::Bits, wide, &[x]), int(float::sign(wide)));
+                        self.float(FloatOp::FromBits, wide, &[flipped])
+                    }
+                    None if x.sort() == Sort::Int => neg(x),
+                    None => return err(line, format!("expected a number, found {}", show(&x.sort()))),
+                }
+            }
             Kind::Unary(UnOp::Not, x) => not(truth(x)?),
             Kind::Binary(op, a, b) => match op {
                 BinOp::And => and(truth(a)?, truth(b)?),
@@ -132,13 +168,7 @@ impl Specs<'_> {
                 BinOp::Implies => implies(truth(a)?, truth(b)?),
                 BinOp::Eq | BinOp::Ne => {
                     // Whichever side knows its type tells the other.
-                    let (x, y) = match go(a, None) {
-                        Ok(x) => (x, of_sort(b, &x.sort())?),
-                        Err(_) => {
-                            let y = go(b, None)?;
-                            (of_sort(a, &y.sort())?, y)
-                        }
-                    };
+                    let (x, y) = self.pair(a, b, &go, &of_sort)?;
                     if *op == BinOp::Eq { eq(x, y) } else { not(eq(x, y)) }
                 }
                 BinOp::Join => {
@@ -146,7 +176,24 @@ impl Specs<'_> {
                     append(s, of_sort(b, &s.sort())?)
                 }
                 _ => {
-                    let (a, b) = (number(a)?, number(b)?);
+                    let (a, b) = self.pair(a, b, &go, &of_sort)?;
+                    if let Some(wide) = self.is_float(a) {
+                        let (own, a, b) = match op {
+                            BinOp::Add => (FloatOp::Add, a, b),
+                            BinOp::Sub => (FloatOp::Sub, a, b),
+                            BinOp::Mul => (FloatOp::Mul, a, b),
+                            BinOp::Div => (FloatOp::Div, a, b),
+                            BinOp::Lt => (FloatOp::Less, a, b),
+                            BinOp::Le => (FloatOp::AtMost, a, b),
+                            BinOp::Gt => (FloatOp::Less, b, a),
+                            BinOp::Ge => (FloatOp::AtMost, b, a),
+                            _ => return err(line, "this does not work on floats"),
+                        };
+                        return Ok(self.float(own, wide, &[a, b]));
+                    }
+                    if a.sort() != Sort::Int {
+                        return err(line, format!("expected a number, found {}", show(&a.sort())));
+                    }
                     match op {
                         BinOp::Add => add(a, b),
                         BinOp::Sub => sub(a, b),
@@ -235,6 +282,31 @@ impl Specs<'_> {
             }
             _ => return err(line, "this has no meaning in contracts and proofs"),
         })
+    }
+
+    /// Two values of the same sort. Whichever side knows its type tells the other.
+    fn pair(&self, a: &Expr, b: &Expr, go: &dyn Fn(&Expr, Option<&Sort>) -> Res<Term>, of_sort: &dyn Fn(&Expr, &Sort) -> Res<Term>) -> Res<(Term, Term)> {
+        let unsure = |e: &Expr| matches!(&e.kind, Kind::Float(_, None)) || matches!(&e.kind, Kind::Unary(UnOp::Neg, x) if matches!(x.kind, Kind::Float(_, None)));
+        if let (true, false) = (unsure(a), unsure(b)) {
+            let y = go(b, None)?;
+            return Ok((of_sort(a, &y.sort())?, y));
+        }
+        match go(a, None) {
+            Ok(x) => Ok((x, of_sort(b, &x.sort())?)),
+            Err(_) => {
+                let y = go(b, None)?;
+                Ok((of_sort(a, &y.sort())?, y))
+            }
+        }
+    }
+    /// Whether this is a float, and one of 64 bits.
+    fn is_float(&self, t: Term) -> Option<bool> {
+        self.floats.iter().position(|s| *s == t.sort()).map(|i| i == 1)
+    }
+    fn literal(&self, line: u32, text: &str, suffix: Option<&str>, want: Option<&Sort>) -> Res<Term> {
+        let wide = suffix.map_or(want != Some(&self.floats[0]), |s| s == "f64");
+        let Some(bits) = float::parse(text, wide) else { return err(line, format!("{text} is not a number")) };
+        Ok(self.float(FloatOp::FromBits, wide, &[int(i128::from(bits))]))
     }
 
     /// Definitions and a value.

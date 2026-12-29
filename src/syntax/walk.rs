@@ -6,7 +6,7 @@ impl Expr {
     /// Calls `f` on each expression directly inside this one.
     pub fn each_part(&self, f: &mut dyn FnMut(&Expr)) {
         match &self.kind {
-            Kind::Int(..) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Path(..) | Kind::Break | Kind::Continue | Kind::Panic => {}
+            Kind::Int(..) | Kind::Float(..) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Path(..) | Kind::Break | Kind::Continue | Kind::Panic => {}
             Kind::Field(a, _) | Kind::Unary(_, a) | Kind::Ref(_, a) | Kind::Cast(a, _) | Kind::Assert(a) | Kind::Print(a) | Kind::Read(a) | Kind::Is(a, _) => f(a),
             Kind::Forall(_, _, a) | Kind::Exists(_, _, a) => f(a),
             Kind::Call(a, args) | Kind::Method(a, _, args) => {

@@ -19,6 +19,7 @@ pub use promises::promises;
 
 use crate::borrow::{Certificate, live_in};
 use crate::logic::*;
+use crate::float::FloatOp;
 use crate::mir::{Act, End, Function, Local, MAX_ELEMENTS, Named as Name, Operand, Place, Program, Proj, RESULT, Rvalue, Scope, Stmt, Ty};
 use crate::spec::{Env, Named, Obligation, Specs, bytes};
 use crate::syntax::{Res, UnOp, err};
@@ -243,6 +244,7 @@ impl Exec<'_> {
             }
             Operand::Int(n, _) => Val::plain(int(*n)),
             Operand::Bool(b) => Val::plain(boolean(*b)),
+            Operand::Float(b, wide) => Val::plain(self.specs.float(FloatOp::FromBits, *wide, &[int(i128::from(*b))])),
             Operand::Unit => Val::plain(self.specs.unit()),
         }
     }
@@ -367,6 +369,12 @@ impl Exec<'_> {
                     Ty::Int(_) => arithmetic::wrap(a, *to),
                     _ => ite(a, int(1), int(0)),
                 }
+            }
+            Rvalue::Float(op, wide, xs) => {
+                let xs: Vec<Term> = xs.iter().map(|x| self.operand(s, x).now).collect();
+                let v = self.specs.float(*op, *wide, &xs);
+                self.specs.typed(v, &op.result(*wide)).into_iter().for_each(|f| s.learn(f));
+                v
             }
             Rvalue::Aggregate(id, variant, fields) => {
                 let sort = self.specs.sort(&Ty::Adt(*id));
