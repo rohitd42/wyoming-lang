@@ -176,8 +176,8 @@ impl Cx<'_> {
         }
         for g in &f.generics {
             let Some(ty) = found.get(&g.name).cloned() else { return self.fail(format!("it is not clear what '{}' is here", g.name)) };
-            if ty.is_ref() {
-                return self.fail(format!("'{}' cannot be a reference yet", g.name));
+            if ty.is_mut_ref() {
+                return self.fail(format!("'{}' cannot be a mutable reference", g.name));
             }
             for b in &g.bounds {
                 let ok = match b.as_str() {
@@ -300,7 +300,7 @@ impl Cx<'_> {
         for n in names {
             let Some(Named::Local(l)) = self.lookup(&n).filter(|_| c.params.iter().all(|p| p.name != n)) else { continue };
             let ty = self.f.locals[l].ty.clone();
-            if !self.is_copy(&ty) || ty.is_ref() {
+            if !self.is_copy(&ty) {
                 return self.fail(format!("closures only capture values that are Copy so far, which '{n}' is not"));
             }
             let alias = format!("type of {n}");
@@ -312,7 +312,8 @@ impl Cx<'_> {
         params.extend(c.params.iter().cloned());
         let id = self.l.module.program.adts.len() as u32;
         let name = format!("{}::closure{id}", self.f.name);
-        self.l.module.program.adts.push(Adt { name: name.clone(), is_enum: false, variants: vec![(name.clone(), fields)], copy: true, droppable: true, invariants: vec![] });
+        let has_refs = fields.iter().any(|f| self.l.module.program.has_refs(&f.1));
+        self.l.module.program.adts.push(Adt { name: name.clone(), is_enum: false, variants: vec![(name.clone(), fields)], copy: true, droppable: true, has_refs, invariants: vec![] });
         let ret = match &c.ret {
             Some(t) => t.clone(),
             None => {
@@ -368,10 +369,14 @@ impl Cx<'_> {
         if self.l.module.program.adts[id as usize].variants[0].1.len() != captured {
             return self.fail("wrong number of arguments");
         }
-        let mut values: Vec<Operand> = (0..captured).map(|i| Operand::Copy(Place::from(l).then(Proj::Field(0, i as u32)))).collect();
+        let captured: Vec<Ty> = f.param_locals().take(captured).map(|p| f.locals[p].ty.clone()).collect();
+        let mut values = vec![];
+        for (i, ty) in captured.iter().enumerate() {
+            values.push(self.read(Place::from(l).then(Proj::Field(0, i as u32)), ty.clone())?.0);
+        }
         for (k, arg) in args.iter().enumerate() {
             let Arg::Expr(e) = arg else { unreachable!() };
-            let want = f.locals[1 + captured + k].ty.clone();
+            let want = f.locals[1 + captured.len() + k].ty.clone();
             let (v, ty) = self.expr(e, Some(&want))?;
             let v = self.lend(v, &ty)?;
             let v = self.coerce(v, ty, &want)?;

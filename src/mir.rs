@@ -49,7 +49,8 @@ impl IntTy {
     }
 }
 
-/// References only occur as the whole type of a local, a parameter or a result.
+/// Mutable references only occur as the whole type of a local, a parameter or a result.
+/// Shared ones may also be inside of other types, but not lead to references directly.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     Int(IntTy),
@@ -84,6 +85,8 @@ pub struct Adt {
     pub copy: bool,
     /// Whether a value may be forgotten. If not, something has to consume it.
     pub droppable: bool,
+    /// Whether there are references inside.
+    pub has_refs: bool,
     /// About `self`.
     pub invariants: Vec<Rc<Expr>>,
 }
@@ -94,6 +97,7 @@ pub const RESULT: Local = 0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Proj {
+    /// Only as the first step.
     Deref,
     Field(u32, u32),
     Index(Local),
@@ -315,6 +319,15 @@ impl Program {
             Ty::Adt(id) => self.adts[*id as usize].copy || self.adts[*id as usize].droppable,
             Ty::Array(t, _) => self.is_droppable(t),
             _ => true,
+        }
+    }
+    /// Whether a value is a reference, or has some inside.
+    pub fn has_refs(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Bool | Ty::Unit => false,
+            Ty::Ref(..) => true,
+            Ty::Adt(id) => self.adts[*id as usize].has_refs,
+            Ty::Array(t, _) | Ty::Slice(t) => self.has_refs(t),
         }
     }
     pub fn field(&self, ty: &Ty, variant: u32, field: u32) -> &Ty {

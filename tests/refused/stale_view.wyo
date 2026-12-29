@@ -1,0 +1,12 @@
+// refused: 'a' is changed or given away while 'v' borrows it
+struct View { of: &[u8] }
+impl Copy for View {}
+#[total]
+fn first(v: View) -> u8 requires { len(v.of) > 0 } ensures { result == v.of[0] } { v.of[0] }
+fn main() {
+    let mut a = [1u8, 2];
+    let v = View { of: &a };
+    a[0] = 2;
+    let n = first(v);
+    proof { assert { n == 1 } }
+}

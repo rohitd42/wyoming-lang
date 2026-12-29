@@ -83,7 +83,10 @@ fn matches_cover_everything_once() {
 fn what_is_not_supported_is_refused() {
     fails("fn f() { let x = 5; x = 6; }", "declared with 'mut'");
     fails("fn f(x: & &u8) {}", "references to references");
-    fails("struct S { r: &u8 }", "references inside other types");
+    fails("struct S { r: &mut u8 }", "mutable references inside other types");
+    fails("fn f(a: &mut u8) { let b = [a]; }", "mutable references inside other types");
+    fails("fn g<T>(x: T) {} fn f(a: &mut u8) { g(a); }", "mutable reference");
+    fails("struct S { r: &u8 } fn f(s: &S) { let a = &s.r; }", "references to references");
     fails("struct S { a: S }", "contain itself");
     fails("struct S { a: u8 } invariant { self.a < 5 } fn f(s: &mut S) { s.a = 7; }", "cannot change in parts");
     fails("struct S { a: u8 } fn f(s: &S) -> S { *s }", "cannot be moved out");
@@ -106,4 +109,18 @@ fn the_first_mistake_is_reported() {
         let Err(e) = crate::driver::module("struct C { x: No }\nstruct A { x: No }\nstruct B { x: No }") else { panic!("this was accepted") };
         assert_eq!(e.line, 1);
     }
+}
+
+#[test]
+fn a_loop_without_a_way_out_has_any_type() {
+    shows("fn f(n: u8) -> u8 { loop { if n == 3 { return 1; } } }", "f", &["_0 = 1u8"]);
+    fails("fn f(n: u8) -> u8 { loop { if n == 3 { break; } } }", "expected u8, found ()");
+}
+
+/// A reference in a value is copied to a local before anything follows it.
+#[test]
+fn only_locals_are_followed() {
+    let text = "struct V { of: &[u8] } struct W { v: V } fn f(w: &W, i: usize) -> u8 { w.v.of[i] } fn g(w: &W) -> usize { w.v.of.len() }";
+    shows(text, "f", &["_3 = _1.*.0.0.0.0", "_3.*[_"]);
+    shows(text, "g", &["Len(_2.*)"]);
 }

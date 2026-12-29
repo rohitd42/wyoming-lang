@@ -36,7 +36,7 @@ pub struct State {
     pub sure: BTreeSet<Local>,
     /// All locals that may hold one.
     pub maybe: BTreeSet<Local>,
-    /// What each reference may point into.
+    /// What each reference may point into, or the references in a value.
     pub loans: BTreeMap<Local, BTreeSet<Loan>>,
 }
 
@@ -44,7 +44,7 @@ pub struct State {
 #[derive(Clone, Debug)]
 pub struct Certificate {
     pub states: Vec<State>,
-    /// References that may be used again.
+    /// References, and values with some inside, that may be used again.
     pub live: Vec<BTreeSet<Local>>,
 }
 
@@ -55,8 +55,9 @@ pub fn check(p: &Program, f: &Function, c: &Certificate) -> Res<()> {
         return err(f.line, "internal error: the ownership certificate is wrong at the start");
     }
     for (b, block) in f.blocks.iter().enumerate() {
-        let out = block_step(p, f, block, &c.states[b], &live_in(f, block, &c.live))?;
-        let live = &live_in(f, block, &c.live)[0];
+        let live = live_in(p, f, block, &c.live);
+        let out = block_step(p, f, block, &c.states[b], &live)?;
+        let live = &live[0];
         if !live.is_subset(&c.live[b]) || block.end.1.successors().iter().any(|s| !follows(&c.states[*s], &out)) {
             return err(block.end.0, "internal error: the ownership certificate is wrong here");
         }
@@ -73,9 +74,9 @@ fn follows(claim: &State, known: &State) -> bool {
 }
 
 /// The references that are live before each statement of a block, and before its end.
-pub fn live_in(f: &Function, b: &Block, starts: &[BTreeSet<Local>]) -> Vec<BTreeSet<Local>> {
+pub fn live_in(p: &Program, f: &Function, b: &Block, starts: &[BTreeSet<Local>]) -> Vec<BTreeSet<Local>> {
     let mut live: BTreeSet<Local> = b.end.1.successors().iter().flat_map(|s| starts[*s].iter().copied()).collect();
-    let is_ref = |l: &Local| f.locals[*l].ty.is_ref();
+    let is_ref = |l: &Local| p.has_refs(&f.locals[*l].ty);
     match &b.end.1 {
         End::If(o, ..) | End::Switch(o, ..) | End::Print(o, _) => live.extend(operand_local(o).filter(is_ref)),
         End::Call { args, to, .. } => {
@@ -96,7 +97,10 @@ pub fn live_in(f: &Function, b: &Block, starts: &[BTreeSet<Local>]) -> Vec<BTree
                 }
                 live.extend(reads(r).into_iter().filter(is_ref));
             }
-            Stmt::Unpack(_, _, to) => live.retain(|l| to.iter().all(|t| t.1 != *l)),
+            Stmt::Unpack(from, _, to) => {
+                live.retain(|l| to.iter().all(|t| t.1 != *l));
+                live.extend(Some(*from).filter(is_ref));
+            }
             Stmt::Dead(l) => {
                 live.remove(l);
             }
@@ -266,7 +270,7 @@ impl Point<'_> {
         }
         self.s.sure.insert(to);
         self.s.maybe.insert(to);
-        if ty.is_ref() {
+        if self.p.has_refs(ty) {
             self.s.loans.insert(to, loans);
         }
         self.forget_loans_through(to);
@@ -281,8 +285,9 @@ impl Point<'_> {
 
     fn borrow(&self, mutable: bool, place: &Place) -> Res<BTreeSet<Loan>> {
         self.place(place, if mutable { Access::Write } else { Access::Read })?;
-        // Through a reference, the new one also depends on what that one does.
-        let mut loans = if place.proj.first() == Some(&Proj::Deref) { self.loans_of(place.local) } else { BTreeSet::new() };
+        // Through a reference, the new one also depends on what that one does. The same goes
+        // for references inside of what is borrowed.
+        let mut loans = self.loans_of(place.local);
         loans.insert(Loan { mutable, local: place.local, path: path(place) });
         Ok(loans)
     }
@@ -294,16 +299,23 @@ impl Point<'_> {
                 match r {
                     Rvalue::Ref(m, p) | Rvalue::Slice(m, p, ..) => loans = self.borrow(*m, p)?,
                     Rvalue::Len(p) | Rvalue::Discr(p) => self.place(p, Access::Read)?,
-                    Rvalue::Use(o) => loans = operand_local(o).map(|l| self.loans_of(l)).unwrap_or_default(),
-                    _ => {}
+                    _ => loans = operands(r).into_iter().filter_map(operand_local).flat_map(|l| self.loans_of(l)).collect(),
                 }
                 operands(r).into_iter().try_for_each(|o| self.operand(o))?;
                 if to.proj.is_empty() {
                     return self.store(to.local, loans);
                 }
                 self.place(to, Access::Write)?;
-                if !self.p.is_droppable(&self.p.place_ty(self.f, to)) {
+                let ty = self.p.place_ty(self.f, to);
+                if !self.p.is_droppable(&ty) {
                     return self.fail("the old value would be lost");
+                }
+                if self.p.has_refs(&ty) {
+                    // Whoever owns the value would not know what is borrowed from then on.
+                    if to.proj.first() == Some(&Proj::Deref) {
+                        return self.fail("references cannot be changed through another reference");
+                    }
+                    self.s.loans.entry(to.local).or_default().extend(loans);
                 }
             }
             Stmt::Unpack(from, variant, to) => {
@@ -314,12 +326,13 @@ impl Point<'_> {
                         return self.fail(format!("the field '{name}' has to be used, as its type is not Drop"));
                     }
                 }
+                let loans = self.loans_of(*from);
                 self.gone(*from);
                 for (k, (i, l)) in to.iter().enumerate() {
                     if to[..k].iter().any(|(j, _)| i == j) {
                         return self.fail("internal error: a field is taken twice");
                     }
-                    self.store(*l, BTreeSet::new())?;
+                    self.store(*l, loans.clone())?;
                 }
             }
             Stmt::Dead(l) => {

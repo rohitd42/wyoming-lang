@@ -19,7 +19,7 @@ impl Cx<'_> {
         self.open();
         let (place, ty) = self.place_of(value)?;
         let parts = match &ty {
-            Ty::Ref(m, _) => Parts::Borrowed(*m, place.then(Proj::Deref)),
+            Ty::Ref(m, _) => Parts::Borrowed(*m, self.direct(place, &ty).then(Proj::Deref)),
             t if self.is_copy(t) => Parts::Copied(place),
             _ if place.proj.is_empty() => Parts::Taken(place.local),
             _ => return self.fail("match on a reference to this, or take the whole value apart"),
@@ -129,7 +129,12 @@ impl Cx<'_> {
             }
             Parts::Borrowed(m, p) => {
                 for (i, n, t) in named {
-                    self.bind_new(&n, Ty::Ref(*m, Rc::new(t)), Rvalue::Ref(*m, p.then(Proj::Field(v, i))));
+                    let part = p.then(Proj::Field(v, i));
+                    if t.is_ref() {
+                        self.bind_new(&n, t, Rvalue::Use(Operand::Copy(part)));
+                        continue;
+                    }
+                    self.bind_new(&n, Ty::Ref(*m, Rc::new(t)), Rvalue::Ref(*m, part));
                 }
             }
         }

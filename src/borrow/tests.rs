@@ -104,3 +104,38 @@ fn a_wrong_certificate_is_refused() {
         assert!(check(&m.program, f, &bad).is_err(), "more is sure in block {b}");
     }
 }
+
+const VIEW: &str = "struct View { of: &[u8], at: usize } impl Copy for View {} struct Two { a: View, n: u8 } impl Copy for Two {} fn view(s: &[u8]) -> View { View { of: s, at: 0 } }\n";
+
+#[test]
+fn values_with_references_borrow() {
+    let no = |body: &str, why: &str| no(&format!("{VIEW} {body}"), why);
+    let yes = |body: &str| yes(&format!("{VIEW} {body}"));
+    yes("fn f() -> u8 { let mut a = [1u8, 2]; let v = View { of: &a, at: 1 }; let x = v.of[v.at]; a[0] = x; x }");
+    no("fn f() -> u8 { let mut a = [1u8, 2]; let v = View { of: &a, at: 1 }; a[0] = 5; v.of[v.at] }", "'a' is changed");
+    no("fn f() -> u8 { let mut a = [1u8, 2]; let v = view(&a); a[0] = 5; v.of[0] }", "'a' is changed");
+    no("fn f() -> u8 { let mut a = [1u8, 2]; let t = Two { a: view(&a), n: 1 }; let v = t.a; a[0] = 5; v.of[0] }", "'a' is changed");
+    no("fn f() -> u8 { let mut a = [1u8, 2]; let all = [view(&a)]; let r = all[0].of; a[0] = 5; r[0] }", "'a' is changed");
+    // A reference in another value stays when only a part changes.
+    no("fn f(b: &[u8]) -> u8 { let mut a = [1u8, 2]; let mut v = view(b); v.of = &a; v.at = 1; a[0] = 5; v.of[0] }", "'a' is changed");
+    yes("fn f(b: &[u8]) -> u8 { let mut a = [1u8, 2]; let mut v = view(&a); v = view(b); a[0] = 5; v.of[0] }");
+    no("fn f() -> u8 { let mut a = [1u8, 2]; let v = view(&a); let View { of, at } = v; a[0] = 5; of[0] }", "'a' is changed");
+    // Through a reference to the value.
+    no("fn f() -> u8 { let mut a = [1u8, 2]; let v = view(&a); let r = &v; let of = r.of; a[0] = 5; of[0] }", "'a' is changed");
+    no("fn f() -> u8 { let mut a = [1u8, 2]; let v = view(&a); let k = |i: usize| v.of[i]; a[0] = 5; k(0) }", "'a' is changed");
+}
+
+#[test]
+fn values_with_references_do_not_outlive_their_targets() {
+    let no = |body: &str, why: &str| no(&format!("{VIEW} {body}"), why);
+    no("fn f() -> View { let a = [1u8]; view(&a) }", "while");
+    no("fn f() -> View { let a = [1u8]; View { of: &a, at: 0 } }", "while");
+    no("fn f(n: u8) -> [View; 1] { let a = [n]; [view(&a)] }", "while");
+    yes(&format!("{VIEW} fn f(s: &[u8]) -> View {{ let t = Two {{ a: view(s), n: 0 }}; t.a }}"));
+    yes(&format!("{VIEW} fn f(v: &View) -> &[u8] {{ v.of }}"));
+    // The caller could not know about this.
+    no("fn f(v: &mut View) { let a = [1u8]; v.of = &a; }", "references cannot be changed");
+    no("fn f(v: &mut View, s: &[u8]) { *v = view(s); }", "references cannot be changed");
+    yes(&format!("{VIEW} fn f(v: &mut View) {{ v.at = 1; }}"));
+    no("fn f(v: &View) { v.of[0] = 1; }", "shared reference");
+}

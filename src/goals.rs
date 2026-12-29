@@ -121,7 +121,7 @@ impl Exec<'_> {
     fn block(&mut self, b: usize, mut s: State, todo: &mut Vec<(usize, State)>) -> Res<()> {
         let f = self.f;
         let block = &f.blocks[b];
-        let live = live_in(f, block, &self.c.live);
+        let live = live_in(self.p, f, block, &self.c.live);
         self.finish_borrows(&mut s, &live[0]);
         if let Some(head) = &block.head
             && !self.at_loop(b, head, &mut s)?

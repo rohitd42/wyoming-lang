@@ -161,8 +161,8 @@ impl Cx<'_> {
                     out.push(self.settled_before(v, &want, &items[i + 1..]));
                 }
                 let Some(of) = of else { return self.fail("an empty array needs a type") };
-                if of.is_ref() {
-                    return self.fail("references inside arrays are not supported yet");
+                if of.is_mut_ref() {
+                    return self.fail("mutable references inside other types are not supported");
                 }
                 let ty = Ty::Array(Rc::new(of.clone()), items.len() as u64);
                 let t = self.temp(ty.clone(), Rvalue::Array(of, out));
@@ -241,6 +241,7 @@ impl Cx<'_> {
 
     /// The value of a place, which is empty afterwards if the type is not Copy.
     pub fn read(&mut self, place: Place, ty: Ty) -> Res<Value> {
+        let place = if ty.is_ref() { self.direct(place, &ty) } else { place };
         if self.is_copy(&ty) {
             Ok((Operand::Copy(place), ty))
         } else if place.proj.is_empty() {
@@ -248,6 +249,11 @@ impl Cx<'_> {
         } else {
             self.fail(format!("a {} cannot be moved out of here; use a reference, or take the whole value apart", self.show(&ty)))
         }
+    }
+
+    /// References inside of other values are copied to a local before they are used.
+    pub fn direct(&mut self, place: Place, ty: &Ty) -> Place {
+        if place.proj.is_empty() { place } else { self.temp(ty.clone(), Rvalue::Use(Operand::Copy(place))).into() }
     }
 
     /// The place an expression names, or a new one with its value.
@@ -262,7 +268,7 @@ impl Cx<'_> {
             Kind::Unary(UnOp::Deref, a) => {
                 let (p, ty) = self.place_of(a)?;
                 let Ty::Ref(_, t) = &ty else { return self.fail(format!("a {} is not a reference", self.show(&ty))) };
-                return Ok((p.then(Proj::Deref), (**t).clone()));
+                return Ok((self.direct(p, &ty).then(Proj::Deref), (**t).clone()));
             }
             Kind::Field(a, name) => {
                 let (p, ty) = self.dereferenced(a)?;
@@ -300,7 +306,7 @@ impl Cx<'_> {
     /// The same, but if it is a reference then what it points to.
     pub fn dereferenced(&mut self, e: &Expr) -> Res<(Place, Ty)> {
         let (p, ty) = self.place_of(e)?;
-        Ok(if let Ty::Ref(_, t) = &ty { (p.then(Proj::Deref), (**t).clone()) } else { (p, ty) })
+        Ok(if let Ty::Ref(_, t) = &ty { (self.direct(p, &ty).then(Proj::Deref), (**t).clone()) } else { (p, ty) })
     }
 
     fn writable(&mut self, e: &Expr) -> Res<(Place, Ty)> {

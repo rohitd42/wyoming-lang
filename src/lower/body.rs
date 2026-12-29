@@ -29,6 +29,8 @@ struct LoopCx {
     exit: usize,
     /// How many scopes were open outside of it.
     scopes: usize,
+    /// Whether something leaves it by `break`.
+    left: bool,
 }
 
 pub(super) fn lower_body(l: &mut Lowerer, job: &Job) -> Res<()> {
@@ -321,15 +323,14 @@ impl Cx<'_> {
     }
 
     /// The body goes back to `again`, which may be the head itself.
-    fn loop_body(&mut self, body: &syntax::Block, again: usize, exit: usize) -> Res<()> {
-        self.loops.push(LoopCx { again, exit, scopes: self.scopes.len() });
+    fn loop_body(&mut self, body: &syntax::Block, again: usize, exit: usize) -> Res<bool> {
+        self.loops.push(LoopCx { again, exit, scopes: self.scopes.len(), left: false });
         let (value, ty) = self.block(body, Some(&Ty::Unit))?;
         if !self.dead {
             self.coerce(value, ty, &Ty::Unit)?;
         }
         self.end(End::Goto(again));
-        self.loops.pop();
-        Ok(())
+        Ok(self.loops.pop().unwrap().left)
     }
 
     pub fn while_loop(&mut self, c: Option<&Expr>, spec: &LoopSpec, body: &syntax::Block) -> Res<()> {
@@ -350,8 +351,10 @@ impl Cx<'_> {
         }
         // Whatever the condition needed is gone before the next round.
         self.close();
-        self.loop_body(body, head, exit)?;
+        let left = self.loop_body(body, head, exit)?;
         self.go_on_in(exit);
+        // Without a condition and a `break`, nothing gets here.
+        self.dead = c.is_none() && !left;
         Ok(())
     }
 
@@ -397,7 +400,9 @@ impl Cx<'_> {
     }
 
     pub fn jump(&mut self, out: bool) -> Res<()> {
-        let Some(l) = self.loops.last() else { return self.fail("this is not inside a loop") };
+        let dead = self.dead;
+        let Some(l) = self.loops.last_mut() else { return self.fail("this is not inside a loop") };
+        l.left |= out && !dead;
         let (target, scopes) = (if out { l.exit } else { l.again }, l.scopes);
         self.bury(scopes);
         self.end(End::Goto(target));

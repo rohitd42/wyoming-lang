@@ -244,7 +244,7 @@ impl Lowerer {
     /// A type inside another one.
     fn inner_ty(&mut self, line: u32, t: &TyExpr, subst: &Subst) -> Res<Ty> {
         match self.ty(line, t, subst)? {
-            Ty::Ref(..) => err(line, "references inside other types are not supported yet"),
+            Ty::Ref(true, _) => err(line, "mutable references inside other types are not supported"),
             t => Ok(t),
         }
     }
@@ -265,7 +265,7 @@ impl Lowerer {
         let shown = if shown.is_empty() { name.to_string() } else { format!("{name}<{}>", shown.join(", ")) };
         let subst: Subst = def.generics.iter().map(|g| g.name.clone()).zip(key.1.iter().cloned()).collect();
         let invariants: Vec<Rc<Expr>> = def.invariants.iter().cloned().map(Rc::new).collect();
-        self.module.program.adts.push(Adt { name: shown, is_enum: def.is_enum, variants: vec![], copy: false, droppable: false, invariants });
+        self.module.program.adts.push(Adt { name: shown, is_enum: def.is_enum, variants: vec![], copy: false, droppable: false, has_refs: false, invariants });
         self.adts.insert(key, id);
         let mut variants = vec![];
         for (v, fields) in &def.variants {
@@ -285,8 +285,9 @@ impl Lowerer {
             false
         };
         let droppable = droppable && types().all(|t| self.module.program.is_droppable(t));
+        let has_refs = types().any(|t| self.module.program.has_refs(t));
         let adt = &mut self.module.program.adts[id as usize];
-        (adt.variants, adt.copy, adt.droppable) = (variants, copy, droppable);
+        (adt.variants, adt.copy, adt.droppable, adt.has_refs) = (variants, copy, droppable, has_refs);
         Ok(id)
     }
 
