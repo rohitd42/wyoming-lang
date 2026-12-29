@@ -8,11 +8,12 @@
 
 mod allocate;
 mod branch;
+mod heap;
 mod value;
 #[cfg(test)]
 mod tests;
 
-use crate::layout::{Home, MAX_FRAME, chunks, homes, is_bulky};
+use crate::layout::{COUNT, Home, ROOM, MAX_FRAME, chunks, homes, is_bulky};
 use crate::lift::{Cell, Cut};
 use crate::llvm::{Word, signature, words};
 use crate::mir::{Act, End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Ty};
@@ -29,6 +30,9 @@ pub enum Target {
     Print,
     Read,
     Panic,
+    New,
+    Free,
+    Grow,
 }
 
 #[derive(Clone, Debug)]
@@ -368,16 +372,31 @@ impl Generator<'_> {
                 if let Spot::Pair(_, n) = self.spots[place.local] {
                     length = Some(Source::Cell(n));
                 }
-                ty = self.p.project(&ty, &Proj::Deref);
+                ty = self.p.project(&ty, &steps[0]);
                 steps = &steps[1..];
                 Mem::at(self.held(c, base), 0)
             }
         };
-        for step in steps {
+        for (k, step) in steps.iter().enumerate() {
             let inner = self.p.project(&ty, step);
             match step {
                 Proj::Field(v, i) => m.plus = self.further(m.plus, self.p.offset(&ty, *v, *i)),
                 Proj::Index(i) => m = self.element(m, self.spots[*i], &ty, &inner, base, index),
+                Proj::Open => {
+                    let vec = matches!(ty, Ty::Vec(_));
+                    if vec && k + 1 == steps.len() {
+                        // The length goes where part of the address might still be.
+                        if m.index.is_some_and(|(r, _)| r == index) {
+                            self.address(base, m);
+                            m = Mem::at(base, 0);
+                        }
+                        self.put(Inst::Load { to: index, from: Mem { plus: m.plus + COUNT as i32, ..m }, size: 8, signed: false });
+                    }
+                    self.put(Inst::Load { to: base, from: m, size: 8, signed: false });
+                    m = Mem::at(base, 0);
+                    (ty, length) = (inner, vec.then_some(Source::Cell(Cell::Register(index))));
+                    continue;
+                }
                 Proj::Deref => unreachable!("this is only the first step"),
             }
             (ty, length) = (inner, None);
@@ -496,7 +515,7 @@ impl Generator<'_> {
                 self.put(Inst::Load { to, from, size: 1, signed: false });
                 self.put(Inst::With(Alu::And, to, 1, false));
             }
-            Ty::Ref(..) => self.put(Inst::Load { to, from, size: 8, signed: false }),
+            Ty::Ref(..) | Ty::Box(_) => self.put(Inst::Load { to, from, size: 8, signed: false }),
             _ => unreachable!("{ty:?} is not a word"),
         }
     }
@@ -694,6 +713,7 @@ impl Generator<'_> {
                 self.out.items.push(Item::Call(Target::Read));
                 self.assign(&to.into(), RAX);
             }
+            _ => self.on_heap(act, args, &to.into()),
         }
     }
 

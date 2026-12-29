@@ -1,6 +1,8 @@
 //! What statements compute, and how blocks end.
 
 use super::*;
+use crate::layout::ROOM;
+use crate::mir::Act;
 
 impl Translator<'_> {
     /// What to assign to the place. `None` if it has been written there already.
@@ -51,6 +53,11 @@ impl Translator<'_> {
             Rvalue::Discr(p) => {
                 let at = self.at(p);
                 Got::Word(code!(self.w, "load i32, ptr ", at.address, ", align 1"))
+            }
+            Rvalue::Empty(_) => {
+                let address = self.at(place).address;
+                fill(&mut self.w, &address, &number(0), &number(self.p.layout(&ty).0));
+                return None;
             }
             Rvalue::Bytes(b) => {
                 self.constants.push(b.to_vec());
@@ -243,12 +250,7 @@ impl Translator<'_> {
                 self.w.goto(blocks[*next]);
             }
             End::Act { act, args, to, next } => {
-                let args: Vec<Got> = args.iter().map(|a| self.operand(a)).collect();
-                let v = match (act, args.as_slice()) {
-                    (Act::Read, [Got::Pair(a, n)]) => Got::Word(read(&mut self.w, a.clone(), n.clone())),
-                    _ => unreachable!("the runtime cannot do this"),
-                };
-                self.assign(&(*to).into(), v);
+                self.act(*act, args, &(*to).into());
                 self.w.goto(blocks[*next]);
             }
             End::Return => {
@@ -330,6 +332,78 @@ impl Translator<'_> {
                 self.assign(&to.into(), Got::Pair(a, n));
             }
         }
+    }
+
+    /// What the runtime does, or what is done around it. Values are read when they are
+    /// needed: the runtime changes nothing that they could come from.
+    fn act(&mut self, act: Act, args: &[Operand], to: &Place) {
+        let of = self.p.operand_ty(self.f, &args[0]);
+        match act {
+            Act::Read => {
+                let Got::Pair(a, n) = self.operand(&args[0]) else { unreachable!("a slice is a pair") };
+                let v = read(&mut self.w, a, n);
+                self.assign(to, Got::Word(v));
+            }
+            Act::New => {
+                let address = new(&mut self.w, number(self.p.layout(&of).0));
+                self.assign(to, Got::Word(address.clone()));
+                let v = self.operand(&args[0]);
+                self.store(&address, &of, v);
+            }
+            Act::Take => {
+                let Ty::Box(of) = of else { unreachable!("this is a Box") };
+                let address = self.word(&args[0]);
+                let v = self.load(address.clone(), &of);
+                self.assign(to, v);
+                free(&mut self.w, address, number(self.p.layout(&of).0));
+            }
+            Act::Push => {
+                let (vec, of) = self.vec(&args[0]);
+                grow(&mut self.w, vec.clone(), number(self.p.layout(&of).0));
+                let v = self.operand(&args[1]);
+                let count = self.word_at(&vec, COUNT);
+                let more = code!(self.w, "add i64 ", &count, ", 1");
+                let place = self.element_of(&vec, &of, count, more);
+                self.store(&place, &of, v);
+            }
+            Act::Pop => {
+                let (vec, of) = self.vec(&args[0]);
+                let count = self.word_at(&vec, COUNT);
+                let last = code!(self.w, "sub i64 ", count, ", 1");
+                let place = self.element_of(&vec, &of, last.clone(), last);
+                let v = self.load(place, &of);
+                self.assign(to, v);
+            }
+            Act::Free => {
+                let Got::At(vec) = self.operand(&args[0]) else { unreachable!("a Vec is in memory") };
+                let Ty::Vec(of) = of else { unreachable!("this is a Vec") };
+                let address = code!(self.w, "load ptr, ptr ", &vec, ", align 1");
+                let room = self.word_at(&vec, ROOM);
+                let size = self.scaled(room, &of);
+                free(&mut self.w, address, size);
+            }
+            Act::Replace => {
+                let place = self.word(&args[0]);
+                let new = self.operand(&args[1]);
+                let old = self.load(place.clone(), of.target());
+                self.assign(to, old);
+                self.store(&place, of.target(), new);
+            }
+        }
+    }
+    /// The address of a `Vec` behind a reference, and the type of its elements.
+    fn vec(&mut self, o: &Operand) -> (Value, Ty) {
+        let Ty::Ref(_, ty) = self.p.operand_ty(self.f, o) else { unreachable!("this is a reference") };
+        let Ty::Vec(of) = &*ty else { unreachable!("this is a Vec") };
+        (self.word(o), (**of).clone())
+    }
+    /// Sets how many elements there are, and gives the address of one.
+    fn element_of(&mut self, vec: &Value, of: &Ty, i: Value, count: Value) -> Value {
+        let elements = code!(self.w, "load ptr, ptr ", vec, ", align 1");
+        let at = self.offset(vec.clone(), number(COUNT));
+        effect!(self.w, "store i64 ", count, ", ptr ", at, ", align 1");
+        let by = self.scaled(i, of);
+        self.offset(elements, by)
     }
 }
 

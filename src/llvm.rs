@@ -6,8 +6,8 @@
 mod tests;
 mod value;
 
-use crate::layout::{Home, builds_in_place, homes, is_bulky, symbol};
-use crate::mir::{Act, End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
+use crate::layout::{COUNT, Home, builds_in_place, homes, is_bulky, symbol};
+use crate::mir::{End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
 use crate::pieces::{self, Pieces, What};
 use crate::ssa::{Value, Writer};
 use crate::syntax::{BinOp, UnOp};
@@ -60,7 +60,7 @@ pub fn words(ty: &Ty) -> Vec<Word> {
         Ty::Bool => vec![Word::Bool],
         Ty::Unit => vec![],
         Ty::Ref(_, t) if matches!(**t, Ty::Slice(_)) => vec![Word::Address, Word::Length],
-        Ty::Ref(..) | Ty::Adt(_) | Ty::Array(..) => vec![Word::Address],
+        Ty::Ref(..) | Ty::Box(_) | Ty::Adt(_) | Ty::Array(..) | Ty::Vec(_) => vec![Word::Address],
         Ty::Slice(_) => panic!("a slice by itself"),
     }
 }
@@ -90,6 +90,7 @@ pub fn result_type(gives: &[Word]) -> String {
 pub fn declarations(p: &Program, names: Names, which: impl Iterator<Item = usize>) -> String {
     let mut out = String::from(
         "@stdout = external global ptr\ndeclare i64 @fwrite(ptr, i64, i64, ptr)\ndeclare void @abort() noreturn\ndeclare i64 @read(i32, ptr, i64)\n\
+         declare ptr @heap.new(i64)\ndeclare void @heap.free(ptr, i64)\ndeclare void @heap.grow(ptr, i64)\n\
          declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\ndeclare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n",
     );
     for name in ["sadd", "uadd", "ssub", "usub", "smul", "umul"] {
@@ -126,6 +127,21 @@ pub fn print(w: &mut Writer, address: Value, length: Value) {
 pub fn read(w: &mut Writer, address: Value, length: Value) -> Value {
     code!(w, "call i64 @read(i32 0, ptr ", address, ", i64 ", length, ")")
 }
+/// What the runtime does with memory. It keeps the size of nothing, so whoever frees
+/// something has to know it. Without any memory left, it ends the process.
+pub fn new(w: &mut Writer, size: Value) -> Value {
+    code!(w, "call ptr @heap.new(i64 ", size, ")")
+}
+pub fn free(w: &mut Writer, address: Value, size: Value) {
+    effect!(w, "call void @heap.free(ptr ", address, ", i64 ", size, ")");
+}
+/// Makes sure that there is room for one more element of this size in a `Vec`.
+pub fn grow(w: &mut Writer, vec: Value, size: Value) {
+    effect!(w, "call void @heap.grow(ptr ", vec, ", i64 ", size, ")");
+}
+/// The same with what other systems have, for whole programs in LLVM.
+const HEAP: &str = include_str!("llvm/heap.ll");
+
 pub fn panic(w: &mut Writer) {
     effect!(w, "call void @abort() noreturn");
     w.unreachable();
@@ -265,6 +281,8 @@ pub fn piece(p: &Program, id: usize, pieces: &Pieces, start: Option<usize>) -> R
 /// The whole program.
 pub fn program(p: &Program, names: Names) -> String {
     let mut out = declarations(p, names, std::iter::empty());
+    let own = |line: &&str| !line.contains("@heap.");
+    out = out.lines().filter(own).fold(String::new(), |out, line| out + line + "\n") + HEAP;
     for id in 0..p.functions.len() {
         let (text, constants) = function(p, id, names);
         for (k, bytes) in constants.iter().enumerate() {
@@ -428,6 +446,10 @@ impl Translator<'_> {
                     _ => unreachable!("a reference is in registers"),
                 }
             }
+            (Some(Proj::Open), Got::Word(address)) => {
+                steps = &steps[1..];
+                At { address, length: None, ty: self.p.project(&ty, &Proj::Open) }
+            }
             (_, Got::At(address)) => At { address, length: None, ty },
             _ => unreachable!("this local is not in memory"),
         };
@@ -439,11 +461,22 @@ impl Translator<'_> {
                     let Got::Word(i) = self.local(*i) else { unreachable!("an index is in a register") };
                     self.scaled(i, &ty)
                 }
+                Proj::Open => {
+                    let to = code!(self.w, "load ptr, ptr ", &at.address, ", align 1");
+                    let length = matches!(at.ty, Ty::Vec(_)).then(|| self.word_at(&at.address, COUNT));
+                    at = At { address: to, length, ty };
+                    continue;
+                }
                 Proj::Deref => unreachable!("this is only the first step"),
             };
             at = At { address: self.offset(at.address, by), length: None, ty };
         }
         at
+    }
+    /// The number this far behind an address.
+    fn word_at(&mut self, address: &Value, by: u64) -> Value {
+        let at = self.offset(address.clone(), number(by));
+        code!(self.w, "load i64, ptr ", at, ", align 1")
     }
     /// The size of this many values.
     fn scaled(&mut self, n: Value, ty: &Ty) -> Value {
@@ -459,7 +492,7 @@ impl Translator<'_> {
                 let byte = code!(self.w, "load i8, ptr ", address, ", align 1");
                 Got::Word(code!(self.w, "trunc i8 ", byte, " to i1"))
             }
-            Ty::Ref(..) => {
+            Ty::Ref(..) | Ty::Box(_) => {
                 let to = code!(self.w, "load ptr, ptr ", &address, ", align 1");
                 if words(ty).len() == 1 {
                     return Got::Word(to);

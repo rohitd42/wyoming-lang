@@ -9,6 +9,10 @@ use std::time::Duration;
 
 /// Some value of a type, often close to its limits.
 fn some(r: &mut Random, p: &Program, ty: &Ty) -> Value {
+    some_at(r, p, ty, 0)
+}
+/// On the heap, values can contain others of the same type, which has to end somewhere.
+fn some_at(r: &mut Random, p: &Program, ty: &Ty, depth: u32) -> Value {
     match ty {
         Ty::Int(t) => Value::Int(match r.below(4) {
             0 => t.min() + r.below(4) as i128,
@@ -19,18 +23,21 @@ fn some(r: &mut Random, p: &Program, ty: &Ty) -> Value {
         Ty::Unit => Value::Unit,
         Ty::Adt(id) => {
             let variants = &p.adts[*id as usize].variants;
-            let v = r.below(variants.len());
-            Value::Adt(v as u32, variants[v].1.iter().map(|(_, t)| some(r, p, t)).collect())
+            let ends = |v: &usize| depth < 6 || variants[*v].1.iter().all(|f| !matches!(f.1, Ty::Box(_)));
+            let fine: Vec<usize> = (0..variants.len()).filter(ends).collect();
+            let v = fine[r.below(fine.len())];
+            Value::Adt(v as u32, variants[v].1.iter().map(|(_, t)| some_at(r, p, t, depth + 1)).collect())
         }
-        Ty::Array(t, n) => Value::Seq((0..*n).map(|_| some(r, p, t)).collect()),
-        Ty::Slice(t) => Value::Seq((0..r.below(6)).map(|_| some(r, p, t)).collect()),
-        Ty::Ref(_, t) => some(r, p, t),
+        Ty::Array(t, n) => Value::Seq((0..*n).map(|_| some_at(r, p, t, depth)).collect()),
+        Ty::Slice(t) | Ty::Vec(t) => Value::Seq((0..if depth < 4 { r.below(6) } else { 0 }).map(|_| some_at(r, p, t, depth)).collect()),
+        Ty::Ref(_, t) | Ty::Box(t) => some_at(r, p, t, depth),
     }
 }
 
 /// Puts what references lead to into memory. Up to here they are what they lead to.
 fn placed(m: &mut Machine, p: &Program, ty: &Ty, v: Value) -> Value {
     match (ty, v) {
+        (Ty::Box(t), v) => placed(m, p, t, v),
         (Ty::Ref(_, t), v) => {
             let v = placed(m, p, t, v);
             m.lend(v)

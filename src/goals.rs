@@ -19,7 +19,7 @@ pub use promises::promises;
 
 use crate::borrow::{Certificate, live_in};
 use crate::logic::*;
-use crate::mir::{Act, End, Function, Local, Named as Name, Operand, Place, Program, Proj, RESULT, Rvalue, Scope, Stmt, Ty};
+use crate::mir::{Act, End, Function, Local, MAX_ELEMENTS, Named as Name, Operand, Place, Program, Proj, RESULT, Rvalue, Scope, Stmt, Ty};
 use crate::spec::{Env, Named, Obligation, Specs, bytes};
 use crate::syntax::{Res, UnOp, err};
 use state::{Io, State, Val};
@@ -253,7 +253,7 @@ impl Exec<'_> {
         let mut out = vec![at];
         for p in &place.proj {
             at = match p {
-                Proj::Deref => at,
+                Proj::Deref | Proj::Open => at,
                 Proj::Field(v, i) => {
                     self.show(s, "that this is the right variant", is(at, *v));
                     field(at, *v, *i)
@@ -283,7 +283,7 @@ impl Exec<'_> {
         let mut new = v.now;
         for (p, whole) in place.proj.iter().zip(&steps).rev() {
             new = match p {
-                Proj::Deref => new,
+                Proj::Deref | Proj::Open => new,
                 Proj::Index(i) => update(*whole, s.locals[*i].unwrap().now, new),
                 Proj::Field(v, i) => {
                     let sort = whole.sort();
@@ -399,6 +399,7 @@ impl Exec<'_> {
                 (0..count - 1).rev().fold(int(i128::from(count - 1)), |rest, v| ite(is(x, v), int(i128::from(v)), rest))
             }
             Rvalue::Bytes(b) => bytes(b),
+            Rvalue::Empty(ty) => empty(self.specs.sort(ty)),
         }))
     }
 }

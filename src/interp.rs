@@ -45,7 +45,9 @@ pub struct Machine<'a> {
     p: &'a Program,
     /// The first one holds constants and arguments from outside.
     frames: Vec<Vec<Option<Value>>>,
+    /// What was printed, unless it went elsewhere at once.
     pub output: Vec<u8>,
+    pub show: Option<Box<dyn std::io::Write>>,
     /// Where input comes from. Without it there is none.
     pub input: Box<dyn std::io::Read>,
     /// How many blocks may still run.
@@ -62,7 +64,7 @@ enum Target<'a> {
 
 impl<'a> Machine<'a> {
     pub fn new(p: &'a Program, fuel: u64) -> Machine<'a> {
-        Machine { p, frames: vec![vec![]], output: vec![], input: Box::new(std::io::empty()), fuel, line: 0 }
+        Machine { p, frames: vec![vec![]], output: vec![], show: None, input: Box::new(std::io::empty()), fuel, line: 0 }
     }
 
     /// Stores a value and gives a reference to it.
@@ -122,6 +124,8 @@ impl<'a> Machine<'a> {
                     let v = self.at(&p, |t| if let Target::One(Value::Ref(p)) = t { Some(p.clone()) } else { None })?;
                     p = v.map_or_else(|| self.fault("this is not a reference"), Ok)?;
                 }
+                // The interpreter keeps what is on the heap where its owner is.
+                Proj::Open => {}
                 Proj::Field(v, i) => p.path.push(Step::Field(*v, *i)),
                 Proj::Index(i) => {
                     let Some(Value::Int(i)) = self.frames[frame][*i] else { return self.fault("an index without a value") };
@@ -197,7 +201,13 @@ impl<'a> Machine<'a> {
                 End::Print(x, next) => {
                     let x = self.operand(x)?;
                     let Value::Seq(bytes) = self.load(&x)? else { return self.fault("these are not bytes") };
-                    self.output.extend(bytes.iter().map(|b| if let Value::Int(n) = b { *n as u8 } else { 0 }));
+                    let bytes: Vec<u8> = bytes.iter().map(|b| if let Value::Int(n) = b { *n as u8 } else { 0 }).collect();
+                    match &mut self.show {
+                        Some(to) => if to.write_all(&bytes).and_then(|()| to.flush()).is_err() {
+                            return self.fault("the output cannot be written");
+                        },
+                        None => self.output.extend(bytes),
+                    }
                     *next
                 }
                 End::Return => {
@@ -225,6 +235,23 @@ impl<'a> Machine<'a> {
                     vs.iter_mut().zip(&bytes[..n]).for_each(|(v, b)| *v = Value::Int(i128::from(*b)));
                 })?;
                 Ok(Value::Int(n as i128))
+            }
+            (Act::New | Act::Take, [v]) => Ok(v.clone()),
+            (Act::Free, _) => Ok(Value::Unit),
+            (Act::Push, [Value::Ref(p), v]) => self.at(p, |t| {
+                if let Target::One(Value::Seq(vs)) = t {
+                    vs.push(v.clone());
+                }
+                Value::Unit
+            }),
+            (Act::Pop, [Value::Ref(p)]) => {
+                let last = self.at(p, |t| if let Target::One(Value::Seq(vs)) = t { vs.pop() } else { None })?;
+                last.map_or_else(|| self.fault("this is empty"), Ok)
+            }
+            (Act::Replace, [Value::Ref(p), v]) => {
+                let old = self.load(&args[0])?;
+                self.at(p, |t| if let Target::One(place) = t { *place = v.clone() })?;
+                Ok(old)
             }
             _ => self.fault("the runtime cannot do this"),
         }
@@ -337,6 +364,7 @@ impl<'a> Machine<'a> {
                 let v = self.at(&p, |t| if let Target::One(Value::Adt(v, _)) = t { Some(*v) } else { None })?;
                 v.map_or_else(|| self.fault("this has no variant"), |v| Ok(Value::Int(i128::from(v))))?
             }
+            Rvalue::Empty(_) => Value::Seq(vec![]),
             Rvalue::Bytes(b) => self.lend(Value::Seq(b.iter().map(|b| Value::Int(i128::from(*b))).collect())),
         })
     }

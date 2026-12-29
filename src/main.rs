@@ -16,7 +16,7 @@ wyo: the Wyoming compiler and proof checker
 
   -o PATH           where the result goes
   --unproved        build even without proofs; the result promises nothing
-  --limit SECONDS   how long to look for each proof (10)
+  --limit SECONDS   about how long to look for each proof (10)
   --explain         show what was known where a proof got stuck
 ";
 
@@ -97,8 +97,8 @@ fn run(args: Vec<String>) -> Result<bool, String> {
             let main = m.program.functions.iter().position(|f| f.name == "main" && f.params == 0).ok_or(format!("{file}: there is no function 'main()'"))?;
             let mut machine = Machine::new(&m.program, u64::MAX);
             machine.input = Box::new(std::io::stdin());
+            machine.show = Some(Box::new(std::io::stdout()));
             let result = machine.call(main, vec![]);
-            std::io::Write::write_all(&mut std::io::stdout(), &machine.output).map_err(|e| e.to_string())?;
             match result {
                 Ok(_) => Ok(true),
                 Err(Stop::Panic) => Err("the program panicked".into()),

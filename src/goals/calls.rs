@@ -58,11 +58,16 @@ impl Exec<'_> {
 
     /// What the runtime does.
     pub fn act(&mut self, s: &mut State, act: Act, args: &[Operand], to: Local) -> Res<()> {
+        let types: Vec<Ty> = args.iter().map(|a| self.p.operand_ty(self.f, a)).collect();
         let args: Vec<Val> = args.iter().map(|a| self.operand(s, a)).collect();
-        let mut result = self.unknown(s, "", &self.f.locals[to].ty);
+        let ty = &self.f.locals[to].ty;
+        // Where the first argument is a mutable reference: what is there now and later.
+        let now = args[0].now;
+        let later = || args[0].end.map_or_else(|| err(self.line, "internal error: this cannot be changed"), Ok);
+        let mut result = self.unknown(s, "", ty);
         match act {
             Act::Read => {
-                let Val { now, end: Some(end) } = args[0] else { return err(self.line, "internal error: reading into nothing") };
+                let end = later()?;
                 result.now = fresh("read", Sort::Int);
                 let n = result.now;
                 s.learn(le(int(0), n));
@@ -71,6 +76,30 @@ impl Exec<'_> {
                 let i = var("i'0", Sort::Int);
                 s.learn(forall(i, implies(and(le(n, i), lt(i, len(end))), eq(get(end, i), get(now, i)))));
                 s.io.input = append(s.io.input, take(end, n));
+            }
+            Act::New | Act::Take => result.now = now,
+            Act::Push => {
+                // The runtime does not come back if there is no room.
+                s.learn(lt(len(now), int(i128::from(MAX_ELEMENTS))));
+                s.learn(eq(later()?, append(now, unit(args[1].now))));
+            }
+            Act::Pop => {
+                let end = later()?;
+                self.show(s, "that this is not empty", lt(int(0), len(now)));
+                let last = sub(len(now), int(1));
+                result.now = get(now, last);
+                self.specs.typed(result.now, ty).into_iter().for_each(|f| s.learn(f));
+                s.learn(eq(end, take(now, last)));
+            }
+            Act::Free => {
+                let Ty::Vec(of) = &types[0] else { return err(self.line, "internal error: this is no Vec") };
+                if !self.p.is_droppable(of) {
+                    self.show(s, "that no elements are left, which may not be forgotten", eq(len(now), int(0)));
+                }
+            }
+            Act::Replace => {
+                result.now = now;
+                s.learn(eq(later()?, args[1].now));
             }
         }
         self.store(s, &to.into(), result);

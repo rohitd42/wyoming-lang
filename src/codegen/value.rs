@@ -125,6 +125,14 @@ impl Generator<'_> {
                 let size = self.p.layout(of).0;
                 return self.build(place, &ty, items, |_, i| i as u64 * size, None);
             }
+            Rvalue::Empty(_) => {
+                let to = self.at(place, RDX, RCX).0;
+                self.put(Inst::Set(RAX, 0));
+                for (at, size) in chunks(self.p.layout(&ty).0) {
+                    self.put(Inst::Store { to: Mem { plus: to.plus + at as i32, ..to }, from: RAX, size: size as u8 });
+                }
+                return;
+            }
             Rvalue::Repeat(x, _) => return self.repeat(place, &ty, x),
             Rvalue::Discr(p) => {
                 let from = self.at(p, RDX, RCX).0;

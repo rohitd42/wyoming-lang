@@ -124,3 +124,36 @@ fn input_is_whatever_arrives() {
     // A loop forgets about it as well.
     no("#[io] fn f(k: u8) ensures { input.new == input.old } { let mut b = [0u8; 4]; for i in 0..k { let n = read!(&mut b); } }", "ensures");
 }
+
+#[test]
+fn the_heap_holds_plain_values() {
+    yes("fn f(x: u8) -> u8 ensures { result == x } { let b = Box::new(x); let y = *b; drop(b); y }");
+    yes("fn f(b: &mut Box<u8>) ensures { b.new == 3 } { **b = 3; }");
+    yes("fn f(v: &mut Vec<u8>, x: u8) ensures { v.new == v.old ++ [x] } { v.push(x); }");
+    yes("fn f(v: &mut Vec<u8>) -> u8 requires { len(v) > 0 } ensures { v.old == v.new ++ [result] } { v.remove_last() }");
+    no("fn f(v: &mut Vec<u8>) -> u8 { v.remove_last() }", "not empty");
+    no("fn f(v: &Vec<u8>, i: usize) -> u8 { v[i] }", "index is in bounds");
+    no("fn f(v: &mut Vec<u8>) ensures { v.new == v.old } { v.push(1); }", "ensures");
+    yes("fn f(v: &mut Vec<u8>, i: usize) requires { i < len(v) } ensures { v.new == update(v.old, i, 7) } { v[i] = 7; }");
+    // What is not Drop has to be used, wherever it is.
+    yes("fn f(v: Vec<Box<u8>>) requires { len(v) == 0 } { drop(v); }");
+    no("fn f(v: Vec<Box<u8>>) { drop(v); }", "forgotten");
+    yes("fn f(a: &mut Box<u8>, b: Box<u8>) -> Box<u8> ensures { result == a.old, a.new == b } { replace(a, b) }");
+}
+#[test]
+fn types_that_contain_themselves() {
+    let list = "enum List { Empty, More(Box<Node>) } struct Node { value: u32, next: List }
+        spec fn sum(l: List) -> int decreases { height(l) } { match l { Empty => 0, More(n) => n.value + sum(n.next) } }\n";
+    // The elements of values from outside are in range, however deep they are.
+    yes(&format!("{list} fn first(l: &List) -> u64 ensures {{ result < 5000000000 }} {{ match l {{ Empty => 0, More(n) => match &n.next {{ Empty => 0, More(m) => m.value as u64 }} }} }}"));
+    let rest = "spec fn rest(l: List) -> List { match l { Empty => l, More(n) => n.next } }";
+    yes(&format!("{list} {rest} lemma positive(l: List) ensures {{ 0 <= sum(l) }} decreases {{ height(l) }} {{ if l is More {{ positive(rest(l)); }} }}"));
+    no(&format!("{list} #[total] fn f(l: &List) decreases {{ height(l) }} {{ f(l); }}"), "recursion");
+    let tree = "struct Tree { kids: Vec<Tree>, name: u8 }\n";
+    yes(&format!("{tree} #[total] fn depth(t: &Tree, i: usize) -> u8 decreases {{ height(t) }} {{ if i < t.kids.len() {{ depth(&t.kids[i], 0) }} else {{ t.name }} }}"));
+    yes(&format!("{tree} spec fn leaves(t: Tree) -> bool decreases {{ height(t) }} {{ forall |i: int| 0 <= i && i < len(t.kids) ==> leaves(t.kids[i]) }}"));
+    no(&format!("{tree} spec fn leaves(t: Tree) -> bool decreases {{ height(t) }} {{ forall |i: int| 0 <= i ==> leaves(t.kids[i]) }}"), "ends");
+    // There would be no such value, and so anything could be proven about one.
+    no("struct Loop { next: Box<Loop> }", "no value");
+    no("enum Never {} fn f(v: Vec<Never>) { drop(v); }", "needs a variant");
+}

@@ -3,7 +3,7 @@
 use crate::layout::{Home, is_bulky};
 use crate::lift::Cell;
 use crate::llvm::words;
-use crate::mir::{End, Function, Local, Operand, Place, Program, RESULT, Rvalue, Stmt, Ty};
+use crate::mir::{Act, End, Function, Local, Operand, Place, Program, RESULT, Rvalue, Stmt, Ty};
 use crate::pieces::{Pieces, What, backwards, backwards_end};
 use crate::x64::{ARGUMENTS, RDI, RSI, Reg, preserved};
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,11 +150,14 @@ pub fn allocate(p: &Program, f: &Function, pieces: &Pieces, skip: &BTreeSet<Loca
                 }
             }
             End::Print(..) => w.avoid(&after, &SHORT),
-            End::Act { to, .. } => {
+            End::Act { act, to, .. } => {
                 let across: Vec<What> = after.iter().copied().filter(|x| !matches!(x, What::Word(l, _) if l == to)).collect();
                 w.avoid(&across, &SHORT);
+                // Apart from the runtime, some use their arguments again after its call.
+                let around = if *act == Act::Read { vec![] } else { ws.all(&reads) };
+                w.avoid(&around, &SHORT);
                 for d in ws.of(*to) {
-                    across.iter().chain(&ws.of(*to)).for_each(|x| w.conflict(d, *x));
+                    across.iter().chain(&around).chain(&ws.of(*to)).for_each(|x| w.conflict(d, *x));
                 }
             }
             End::Return if bulky_result => w.avoid(&ws.all(&reads), &[RSI, RDI]),
