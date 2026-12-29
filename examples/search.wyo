@@ -1,0 +1,39 @@
+// Finds a value in a sorted slice.
+
+enum Option<T> { None, Some(T) }
+impl<T> Copy for Option<T> {}
+impl<T> Drop for Option<T> {}
+
+#[total]
+pub fn find(s: &[u32], x: u32) -> Option<usize>
+    requires { forall |i: int| forall |j: int| 0 <= i && i <= j && j < len(s) ==> s[i] <= s[j] }
+    ensures {
+        match result {
+            Some(i) => 0 <= i && i < len(s) && s[i] == x,
+            None => forall |i: int| 0 <= i && i < len(s) ==> s[i] != x,
+        }
+    }
+{
+    let mut lo = 0;
+    let mut hi = s.len();
+    while lo < hi
+        invariant {
+            lo <= hi,
+            hi <= len(s),
+            forall |i: int| 0 <= i && i < lo ==> s[i] < x,
+            forall |i: int| hi <= i && i < len(s) ==> s[i] > x,
+        }
+        decreases { hi - lo }
+    {
+        let mid = lo + (hi - lo) / 2;
+        if s[mid] == x {
+            return Option::Some(mid);
+        }
+        if s[mid] < x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Option::None
+}

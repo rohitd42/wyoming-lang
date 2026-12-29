@@ -1,0 +1,94 @@
+// Sorts a slice in place.
+
+spec fn sorted(s: Seq<int>) -> bool {
+    forall |i: int| forall |j: int| 0 <= i && i <= j && j < len(s) ==> s[i] <= s[j]
+}
+
+spec fn count(s: Seq<int>, x: int) -> int decreases { len(s) } {
+    if len(s) == 0 { 0 } else { (if s[0] == x { 1 } else { 0 }) + count(s[1..], x) }
+}
+
+lemma count_join(s: Seq<int>, t: Seq<int>, x: int)
+    ensures { count(s ++ t, x) == count(s, x) + count(t, x) }
+    decreases { len(s) }
+{
+    if len(s) == 0 {
+        assert { s ++ t == t }
+    } else {
+        count_join(s[1..], t, x);
+        assert { (s ++ t)[1..] == s[1..] ++ t, (s ++ t)[0] == s[0] }
+    }
+}
+
+lemma count_one(a: int, x: int)
+    ensures { count([a], x) == (if a == x { 1 } else { 0 }) }
+{
+    assert { len([a][1..]) == 0 }
+}
+
+// Changing one element changes only two counts.
+lemma count_update(s: Seq<int>, i: int, a: int, x: int)
+    requires { 0 <= i, i < len(s) }
+    ensures { count(update(s, i, a), x) == count(s, x) - (if s[i] == x { 1 } else { 0 }) + (if a == x { 1 } else { 0 }) }
+{
+    let left = s[..i];
+    let right = s[i + 1..];
+    assert { s == left ++ ([s[i]] ++ right), update(s, i, a) == left ++ ([a] ++ right) }
+    count_join(left, [s[i]] ++ right, x);
+    count_join(left, [a] ++ right, x);
+    count_join([s[i]], right, x);
+    count_join([a], right, x);
+    count_one(s[i], x);
+    count_one(a, x);
+}
+
+#[total]
+pub fn swap(s: &mut [u32], i: usize, j: usize)
+    requires { i < len(s), j < len(s) }
+    ensures {
+        s.new == update(update(s.old, i, s.old[j]), j, s.old[i]),
+        forall |x: int| count(s.new, x) == count(s.old, x),
+    }
+{
+    let a = s[i];
+    s[i] = s[j];
+    s[j] = a;
+    proof {
+        let one = update(s.old, i, s.old[j]);
+        assert { forall |x: int| count(s.now, x) == count(s.old, x) } by {
+            count_update(s.old, i, s.old[j], x);
+            count_update(one, j, s.old[i], x);
+        }
+    }
+}
+
+#[total]
+pub fn sort(s: &mut [u32])
+    ensures {
+        sorted(s.new),
+        forall |x: int| count(s.new, x) == count(s.old, x),
+    }
+{
+    for i in 0..s.len()
+        invariant {
+            sorted(s.now[..i]),
+            forall |a: int| forall |b: int| 0 <= a && a < i && i <= b && b < len(s.now) ==> s.now[a] <= s.now[b],
+            forall |x: int| count(s.now, x) == count(s.old, x),
+        }
+    {
+        // The place of the smallest of the rest.
+        let mut least = i;
+        for j in i + 1..s.len()
+            invariant {
+                i <= least,
+                least < len(s.now),
+                forall |b: int| i <= b && b < j ==> s.now[least] <= s.now[b],
+            }
+        {
+            if s[j] < s[least] {
+                least = j;
+            }
+        }
+        swap(s, i, least);
+    }
+}
