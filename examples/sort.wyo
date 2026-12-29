@@ -92,3 +92,15 @@ pub fn sort(s: &mut [u32])
         swap(s, i, least);
     }
 }
+
+#[io]
+#[total]
+fn main() {
+    let mut s = [3u32, 1, 4, 1, 5, 9, 2, 6];
+    sort(&mut s);
+    for i in 0..s.len() {
+        let digit = [48 + (s[i] % 10) as u8];
+        print!(&digit);
+    }
+    print!("\n");
+}

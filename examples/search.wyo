@@ -37,3 +37,14 @@ pub fn find(s: &[u32], x: u32) -> Option<usize>
     }
     Option::None
 }
+
+#[io]
+#[total]
+fn main() {
+    let primes = [2u32, 3, 5, 7, 11, 13];
+    proof { assert { forall |i: int| forall |j: int| 0 <= i && i <= j && j < 6 ==> primes[i] <= primes[j] } }
+    match find(&primes, 11) {
+        Some(i) => print!("found\n"),
+        None => print!("not found\n"),
+    }
+}

@@ -25,3 +25,12 @@ pub fn count_above(readings: &[u32], limit: u32) -> usize
     }
     count
 }
+
+#[io]
+#[total]
+fn main() {
+    let readings = [12u32, 40, 7, 33, 58];
+    if count_above(&readings, 30) == 3 {
+        print!("3 readings are above the limit\n");
+    }
+}
