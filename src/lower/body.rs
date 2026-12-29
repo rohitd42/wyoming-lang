@@ -11,7 +11,7 @@ pub(super) struct Cx<'a> {
     pub subst: Subst,
     id: usize,
     /// Locals whose type is only a guess, with the number of the variable it began with.
-    guessed: HashMap<Local, usize>,
+    pub guessed: HashMap<Local, usize>,
     sites: usize,
     cur: usize,
     pub line: u32,
@@ -130,7 +130,7 @@ impl Cx<'_> {
     }
     /// The type for a variable that starts as a plain number, if an earlier attempt
     /// found one, and otherwise the number of the guess.
-    fn guess(&mut self) -> (Option<Ty>, usize) {
+    pub fn guess(&mut self) -> (Option<Ty>, usize) {
         self.sites += 1;
         (self.l.guesses.get(&(self.id, self.sites)).map(|t| Ty::Int(*t)), self.sites)
     }
@@ -230,7 +230,7 @@ impl Cx<'_> {
                 let mut site = None;
                 if want.is_none() && is_literal(init) {
                     let (ty, n) = self.guess();
-                    site = Some(n).filter(|_| ty.is_none());
+                    site = ty.is_none().then_some(n);
                     want = ty;
                 }
                 let (value, mut ty) = self.expr(init, want.as_ref())?;
@@ -365,7 +365,7 @@ impl Cx<'_> {
         let mut want = None;
         if is_literal(from) && is_literal(to) {
             let (ty, n) = self.guess();
-            site = Some(n).filter(|_| ty.is_none());
+            site = ty.is_none().then_some(n);
             want = ty;
         }
         let ((a, b), ty) = self.same_type(from, to, want.as_ref())?;

@@ -143,12 +143,20 @@ pub(super) struct Joined {
     pub want: Option<Ty>,
     to: Local,
     reached: bool,
+    /// The number of the guess, if the first branch is a plain number.
+    site: Option<usize>,
 }
 
 impl Joined {
     pub fn new(cx: &mut Cx, want: Option<&Ty>) -> Joined {
-        let to = cx.local("", want.cloned().unwrap_or(Ty::Unit), true);
-        Joined { next: cx.new_block(), want: want.cloned(), to, reached: false }
+        let (mut want, mut site) = (want.cloned(), None);
+        if want.is_none() {
+            let (ty, n) = cx.guess();
+            site = ty.is_none().then_some(n);
+            want = ty;
+        }
+        let to = cx.local("", want.clone().unwrap_or(Ty::Unit), true);
+        Joined { next: cx.new_block(), want, to, reached: false, site }
     }
     /// Stores the value of a branch. The first one that gets to its end sets the type.
     pub fn add(&mut self, cx: &mut Cx, (value, ty): (Operand, Ty)) -> Res<()> {
@@ -158,6 +166,12 @@ impl Joined {
         self.reached = true;
         let want = self.want.get_or_insert(ty.clone()).clone();
         cx.f.locals[self.to].ty = want.clone();
+        if let (Some(site), Operand::Int(_, I32)) = (self.site, &value) {
+            cx.guessed.insert(self.to, site);
+        }
+        if ty != want {
+            cx.guess_again(&Operand::Copy(self.to.into()), &ty);
+        }
         let value = cx.coerce(value, ty, &want)?;
         cx.assign(self.to, Rvalue::Use(value));
         Ok(())
