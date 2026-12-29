@@ -4,6 +4,7 @@ use super::arith::{Answer, Fraction, Row, solve};
 use crate::kernel::closure::Closure;
 use crate::kernel::{Axiom, Step, apply_step, reduce};
 use crate::logic::*;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -76,8 +77,8 @@ impl State {
     }
 
     fn set_level(&mut self, t: Term, level: u32) {
-        if !self.level.contains_key(&t) {
-            self.level.insert(t, level);
+        if let Entry::Vacant(e) = self.level.entry(t) {
+            e.insert(level);
             t.children().into_iter().for_each(|c| self.set_level(c, level));
         }
     }
