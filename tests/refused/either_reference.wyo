@@ -1,0 +1,3 @@
+// refused: this assertion
+fn f(c: bool) { let mut x = 1u8; let mut y = 2u8; let p = if c { &mut x } else { &mut y }; *p = 7; proof { assert { x == 7 } } }
+fn main() {}

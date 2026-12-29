@@ -1,0 +1,4 @@
+// refused: that the recursion ends
+#[total] fn f(n: u8) ensures { 1 == 2 } decreases { n } { g(n); }
+#[total] fn g(n: u8) ensures { 1 == 2 } decreases { n } { f(n); }
+fn main() ensures { 1 == 2 } { f(1); }

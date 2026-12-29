@@ -1,0 +1,3 @@
+// refused: what the function ensures
+fn f(a: &mut [u8]) requires { len(a) == 3 } ensures { a.new[1] == a.old[1] } { let i = 1; a[i] = 4; }
+fn main() {}

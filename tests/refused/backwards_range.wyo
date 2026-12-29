@@ -1,0 +1,2 @@
+// refused: that this range is in bounds
+fn main() { let a = [1u8, 2, 3]; let s = &a[2..1]; }

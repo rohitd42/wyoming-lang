@@ -1,0 +1,5 @@
+// refused: may not require more
+trait T { fn n(&self) -> u8 ensures { result == 1 }; }
+struct A { x: u8 } impl Drop for A {}
+impl T for A { fn n(&self) -> u8 requires { self.x == 1 } { 1 } }
+fn main() {}

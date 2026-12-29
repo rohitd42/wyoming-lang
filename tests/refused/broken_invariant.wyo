@@ -1,0 +1,5 @@
+// refused: cannot change in parts
+struct R { lo: u8, hi: u8 } invariant { self.lo <= self.hi }
+impl Drop for R {}
+fn f(r: &mut R) { r.lo = 255; }
+fn main() {}

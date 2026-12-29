@@ -1,0 +1,4 @@
+// refused: an enum needs a variant
+enum N {}
+struct S { a: u8 }
+fn main() ensures { exists |n: N| 1 == 1 } { }

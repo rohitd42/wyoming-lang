@@ -1,0 +1,2 @@
+// refused: every loop needs a 'decreases'
+#[total] fn main() { while true { } }

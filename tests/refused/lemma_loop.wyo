@@ -1,0 +1,3 @@
+// refused: needs a 'decreases'
+lemma bad() ensures { 1 == 2 } { bad(); }
+fn main() ensures { 1 == 2 } { proof { bad(); } }

@@ -1,0 +1,4 @@
+// refused: calls 'spin' which does not
+#[total] fn apply<F: Fn(u8) -> u8>(f: F, n: u8) -> u8 { f(n) }
+fn spin(n: u8) -> u8 ensures { 1 == 2 } { spin(n) }
+#[total] fn main() ensures { 1 == 2 } { apply(|n: u8| spin(n), 1); }

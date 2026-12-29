@@ -1,0 +1,5 @@
+// refused: what the function ensures
+trait T { fn n(&self) -> u8 ensures { result == 1 }; }
+struct A { x: u8 } impl Drop for A {}
+impl T for A { fn n(&self) -> u8 { 2 } }
+fn main() {}

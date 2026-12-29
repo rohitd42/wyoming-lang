@@ -1,0 +1,3 @@
+// refused: that this division has a result
+fn f(a: i8, b: i8) -> i8 requires { b != 0 } { a / b }
+fn main() {}

@@ -1,0 +1,2 @@
+// refused: what the function ensures
+#[io] fn main() ensures { output.new == output.old } { print!("x"); }

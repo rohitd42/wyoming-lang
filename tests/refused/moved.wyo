@@ -1,0 +1,4 @@
+// refused: may have no value
+struct A { x: u8 } impl Drop for A {}
+fn eat(a: A) {}
+fn main() { let a = A { x: 1 }; eat(a); eat(a); }

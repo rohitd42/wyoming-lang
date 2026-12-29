@@ -1,0 +1,3 @@
+// refused: cannot show that 'f' ends
+spec fn f(n: int) -> int { f(n) + 1 }
+fn main() ensures { 1 == 2 } {}

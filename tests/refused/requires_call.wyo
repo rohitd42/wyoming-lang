@@ -1,0 +1,3 @@
+// refused: what 'f' requires
+fn f(n: u8) requires { n > 3 } {}
+fn main() { let mut i = 0u8; while i < 200 { f(i); i += 1; } }

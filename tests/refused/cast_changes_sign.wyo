@@ -1,0 +1,2 @@
+// refused: this assertion
+fn main() { let a = 200u8; let b = a as i8; proof { assert { b == 200 } } }

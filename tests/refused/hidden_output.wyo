@@ -1,0 +1,2 @@
+// refused: #[io]
+fn main() { print!("x"); }

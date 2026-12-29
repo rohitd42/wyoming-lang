@@ -1,0 +1,4 @@
+// refused: unknown lemma 'b'
+lemma a() ensures { 1 == 2 } { b(); }
+lemma b() ensures { 1 == 2 } { a(); }
+fn main() ensures { 1 == 2 } { proof { a(); } }

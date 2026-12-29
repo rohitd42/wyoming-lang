@@ -1,0 +1,2 @@
+// refused: that this index is in bounds
+#[never_panics] fn main() { let a = [1u8]; let i = 3; if a[i] == 1 {} }

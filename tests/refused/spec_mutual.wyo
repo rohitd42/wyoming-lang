@@ -1,0 +1,4 @@
+// refused: unknown spec function 'g'
+spec fn f(n: int) -> int decreases { n } { g(n) + 1 }
+spec fn g(n: int) -> int decreases { n } { f(n) + 1 }
+fn main() ensures { 1 == 2 } { proof { assert { f(0) == g(0) + 1 } } }

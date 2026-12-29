@@ -1,0 +1,3 @@
+// refused: what the function ensures
+fn f(n: u8) -> u8 ensures { result == n } { let n = 3u8; n }
+fn main() { }

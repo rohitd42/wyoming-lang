@@ -1,0 +1,4 @@
+// refused: a constant number of times
+struct E {} impl Copy for E {}
+fn f(s: &[E]) ensures { len(s) <= 9223372036854775807 } {}
+fn main() ensures { 1 == 2 } { let a = [E {}; 18446744073709551615]; f(&a); }

@@ -1,0 +1,3 @@
+// refused: calls 'f' which does not
+fn f() ensures { 1 == 2 } { f(); }
+#[total] fn main() ensures { 1 == 2 } { f(); }
