@@ -1,0 +1,29 @@
+// Prints numbers, and proves what it prints.
+
+// The decimal digits of a number.
+spec fn decimal(n: int) -> Seq<int> decreases { n } {
+    if n < 10 { [48 + n] } else { decimal(n / 10) ++ [48 + n % 10] }
+}
+
+#[io]
+#[total]
+pub fn print_number(n: u64)
+    ensures { output.new == output.old ++ decimal(n) }
+    decreases { n }
+{
+    if n >= 10 {
+        print_number(n / 10);
+    }
+    let digit = [48 + (n % 10) as u8];
+    print!(&digit);
+}
+
+#[io]
+#[total]
+fn main()
+    ensures { output.new == output.old ++ "hello from wyoming, " ++ decimal(2026) ++ "\n" }
+{
+    print!("hello from wyoming, ");
+    print_number(2026);
+    print!("\n");
+}

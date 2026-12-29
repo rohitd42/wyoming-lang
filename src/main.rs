@@ -9,9 +9,13 @@ const HELP: &str = "\
 wyo: the Wyoming compiler and proof checker
 
   wyo check FILE    prove that every function keeps its contract
+  wyo build FILE    check, compile, and prove that the machine code does the same
   wyo run FILE      interpret main, noticing every fault
   wyo mir FILE      show the program in the form that proofs are about
+  wyo llvm FILE     translate to LLVM IR, to compare it with other languages
 
+  -o PATH           where the result goes
+  --unproved        build even without proofs; the result promises nothing
   --limit SECONDS   how long to look for each proof (10)
   --explain         show what was known where a proof got stuck
 ";
@@ -30,7 +34,7 @@ fn main() -> ExitCode {
 
 fn run(args: Vec<String>) -> Result<bool, String> {
     let mut options = Options::default();
-    let mut explain = false;
+    let (mut explain, mut unproved, mut output) = (false, false, None);
     let mut words = vec![];
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -40,6 +44,8 @@ fn run(args: Vec<String>) -> Result<bool, String> {
                 options.limit = Duration::from_secs(n.ok_or("--limit needs a number of seconds")?);
             }
             "--explain" => explain = true,
+            "--unproved" => unproved = true,
+            "-o" => output = Some(args.next().ok_or("-o needs a path")?),
             "--version" => words.push("version".into()),
             "--help" | "-h" => words.push("help".into()),
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
@@ -63,6 +69,21 @@ fn run(args: Vec<String>) -> Result<bool, String> {
     let place = |e: wyoming::syntax::Error| format!("{file}:{}: {}", e.line, e.text);
     match command {
         "check" => check(file, &text, options, explain).map_err(place),
+        "build" => {
+            let output = output.unwrap_or_else(|| file.strip_suffix(".wyo").map_or(format!("{file}.out"), String::from));
+            if !check(file, &text, options, explain).map_err(place)? && !unproved {
+                return Err("not everything is proven, so nothing was built".into());
+            }
+            build(&text, &output, options, unproved, &place)
+        }
+        "llvm" => {
+            let text = driver::with_stack(|| driver::llvm(&text))?.map_err(place)?;
+            match output {
+                Some(path) => std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?,
+                None => print!("{text}"),
+            }
+            Ok(true)
+        }
         "mir" => {
             let shown = driver::with_stack(|| {
                 let m = driver::module(&text)?;
@@ -86,6 +107,34 @@ fn run(args: Vec<String>) -> Result<bool, String> {
         })?,
         _ => Err(format!("unknown command '{command}'; see 'wyo help'")),
     }
+}
+
+fn build(text: &str, output: &str, options: Options, unproved: bool, place: &(dyn Fn(wyoming::syntax::Error) -> String + Sync)) -> Result<bool, String> {
+    let start = Instant::now();
+    let built = driver::with_stack(|| driver::build(text, options))?.map_err(place)?;
+    for d in &built.doubts {
+        println!("the machine code of '{}' is not proven to be right: {}", d.function, d.why);
+    }
+    let good = built.functions - built.doubts.len();
+    println!("machine code of {good} of {} functions proven, {:.2?}", built.functions, start.elapsed());
+    if !built.doubts.is_empty() && !unproved {
+        return Err("the machine code is not proven, so nothing was built".into());
+    }
+    write_executable(output, &built.file).map_err(|e| format!("{output}: {e}"))?;
+    println!("wrote {output}");
+    Ok(true)
+}
+
+fn write_executable(path: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    // A file that is running cannot be written, but it can be replaced.
+    let new = format!("{path}.new");
+    let _ = std::fs::remove_file(&new);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&new)?;
+    file.write_all(bytes)?;
+    drop(file);
+    std::fs::rename(&new, path)
 }
 
 fn check(file: &str, text: &str, options: Options, explain: bool) -> Result<bool, wyoming::syntax::Error> {

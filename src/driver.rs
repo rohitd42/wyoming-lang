@@ -2,8 +2,10 @@
 
 use crate::lower::{Module, lower};
 use crate::spec::{Obligation, Specs};
-use crate::syntax::{Error, Res, parser::parse};
-use crate::{borrow, goals, logic, prover};
+use crate::mir::{RESULT, Ty};
+use crate::syntax::{Error, Res, err, parser::parse};
+use crate::validate::{self, Doubt};
+use crate::{borrow, codegen, elf, goals, llvm, logic, prover};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -117,4 +119,32 @@ pub fn check(text: &str, options: Options) -> Res<Report> {
     let mut report = report.into_inner().unwrap()?;
     report.failures.sort();
     Ok(report)
+}
+
+/// An executable, and the functions whose machine code could not be proven to do what
+/// the program says.
+pub struct Built {
+    pub file: Vec<u8>,
+    pub functions: usize,
+    pub doubts: Vec<Doubt>,
+}
+
+/// Compiles a program that has been checked.
+pub fn build(text: &str, options: Options) -> Res<Built> {
+    let p = module(text)?.program;
+    let main = p.functions.iter().position(|f| f.name == "main");
+    let Some(main) = main else { return err(1, "an executable needs a function 'main'") };
+    let f = &p.functions[main];
+    if f.params > 0 || f.locals[RESULT].ty != Ty::Unit || !f.contract.requires.is_empty() {
+        return err(f.line, "'main' takes nothing, returns nothing and requires nothing");
+    }
+    let codes = (0..p.functions.len()).map(|id| codegen::function(&p, id)).collect::<Res<Vec<_>>>()?;
+    let e = elf::executable(&codes, main);
+    let doubts = validate::validate(&p, &e, options.limit, options.threads);
+    Ok(Built { file: e.file, functions: codes.len(), doubts })
+}
+
+/// The program as LLVM IR, under the names it has in the source.
+pub fn llvm(text: &str) -> Res<String> {
+    Ok(llvm::program(&module(text)?.program, llvm::Names::Source))
 }
