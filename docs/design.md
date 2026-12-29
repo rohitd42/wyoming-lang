@@ -44,7 +44,8 @@ run time. In files with `#![dialect(Rust)]` both are tested and panic, as in Rus
 
 **Claim.** If `wyo build` writes a file without `--unproved`, then each run of it prints
 what `main` prints in some run of the MIR, ends the same way, and keeps every contract,
-unless the system stops it: for lack of stack, on a failed write, or by a signal.
+unless the system stops it: for lack of stack or memory, on a failed read or write, or by a
+signal.
 
 1. *Ownership.* `borrow::solve` claims which locals hold a value and what each reference
    may lead to. `borrow::check` confirms that these claims follow from each other,
@@ -58,13 +59,17 @@ unless the system stops it: for lack of stack, on a failed write, or by a signal
 3. *Mutable references.* One is a pair: the value now, and the value it will have when the
    borrow ends, which is fixed in advance but unknown. When a reference goes away, both
    are the same. The lender continues with the second.
-4. *Proofs.* A proof is a list of steps that change a set of facts, and ends when they
+4. *The heap.* A `Box` has the value of what it holds, and a `Vec` that of its elements. Only
+   the owner leads there, and it is used up when the memory is freed, so 1 covers this as
+   well. Values are finite: a type without a finite value is refused. So `height` is a
+   number, and recursion over what is inside of a value ends.
+5. *Proofs.* A proof is a list of steps that change a set of facts, and ends when they
    contain `false`. The kernel carries out each step itself.
-5. *Contracts hold together.* That a function keeps its contract may rest on the contracts
+6. *Contracts hold together.* That a function keeps its contract may rest on the contracts
    of those it calls, also of itself. For a run that returns, this follows by induction on
    its length. For `#[total]` functions, what is in `decreases` gets smaller with each
    round and each recursive call.
-6. *Machine code.* Next section.
+7. *Machine code.* Next section.
 
 ## From MIR to bytes
 
@@ -85,6 +90,9 @@ compiler.
   leaving it is undefined, and undefined behaviour on one side only fails the comparison.
   `same` has a rule for this instead: the machine may only touch memory that the program
   touches as well.
+- Memory is handed out by the runtime, which both sides call in the same order with the same
+  sizes. That blocks do not overlap is not proven, but part of what the runtime is trusted
+  for.
 - Addresses in memory are numbers. A number may be used as an address, and then the two
   rules above decide whether that is fine.
 - Conventions, such as that a `u8` fills its register with zeros, are not assumed. The
@@ -103,6 +111,7 @@ compiler.
 | goals, ownership | programs that try to prove something false, in `tests/refused` |
 | ownership | certificates with one claim changed |
 | MIR to LLVM IR | the interpreter, after compiling with clang |
+| handing out memory | the interpreter, on programs that make and free blocks of many sizes, and with little memory |
 | encoding | objdump, for every instruction with every register |
 | machine code to LLVM IR | executables with one instruction or hint changed: if the change passes, the output has to stay the same |
 | all of it | the output of examples, in the interpreter and natively |

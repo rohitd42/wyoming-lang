@@ -1,0 +1,95 @@
+// A linked list on the heap. Lists contain lists, so proofs about them go by `height`.
+
+enum List { Empty, More(Box<Node>) }
+struct Node { value: u32, next: List }
+
+spec fn values(l: List) -> Seq<int>
+    decreases { height(l) }
+{
+    match l {
+        Empty => [],
+        More(n) => [n.value] ++ values(n.next),
+    }
+}
+spec fn backwards(s: Seq<int>) -> Seq<int>
+    decreases { len(s) }
+{
+    if len(s) <= 0 { [] } else { backwards(s[1..]) ++ [s[0]] }
+}
+
+#[total]
+fn push(l: List, value: u32) -> List
+    ensures { values(result) == [value] ++ values(l) }
+{
+    List::More(Box::new(Node { value: value, next: l }))
+}
+
+/// Takes each element off one list and puts it onto the other.
+#[total]
+fn reverse(l: List, done: List) -> List
+    ensures { values(result) == backwards(values(l)) ++ values(done) }
+    decreases { height(l) }
+{
+    match l {
+        Empty => done,
+        More(b) => {
+            let node = *b;
+            let Node { value, next } = node;
+            reverse(next, push(done, value))
+        }
+    }
+}
+
+#[total]
+fn length(l: &List) -> u64
+    requires { len(values(l)) < 1000 }
+    ensures { result == len(values(l)) }
+    decreases { height(l) }
+{
+    match l {
+        Empty => 0,
+        More(n) => 1 + length(&n.next),
+    }
+}
+
+/// There is no garbage collector, and forgetting a list is an error.
+#[total]
+fn free(l: List)
+    decreases { height(l) }
+{
+    match l {
+        Empty => {}
+        More(b) => {
+            let Node { value, next } = *b;
+            free(next);
+        }
+    }
+}
+
+#[io]
+fn show(l: &List)
+    decreases { height(l) }
+{
+    match l {
+        Empty => print!("\n"),
+        More(n) => {
+            let digit = [b'0' + (n.value % 10) as u8, b' '];
+            print!(&digit);
+            show(&n.next);
+        }
+    }
+}
+
+#[io]
+fn main() {
+    let mut l = List::Empty;
+    for i in 0..5
+        invariant { len(values(l)) == i }
+    {
+        l = push(l, i);
+    }
+    show(&l);
+    let l = reverse(l, List::Empty);
+    show(&l);
+    free(l);
+}

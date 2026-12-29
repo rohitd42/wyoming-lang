@@ -7,7 +7,7 @@ what differs.
 
 - **Types:** `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `bool`, `()`, arrays `[T; n]`,
   slices `&[T]` and `&mut [T]`, `&T`, `&mut T`, structs with named fields, enums, and
-  generics over types.
+  generics over types. `Box<T>` and `Vec<T>` are on the heap.
 - **Statements:** `let`, assignment, `if`, `match`, `while`, `for i in a..b`, `loop`,
   `break`, `continue`, `return`, `panic!()`, `print!("text")` and `print!(&bytes)`.
 - **Methods, traits and closures:** `impl`, `trait`, and parameters like `f: F` with
@@ -16,6 +16,8 @@ what differs.
 
 A value has to be used up unless its type says otherwise. `impl Copy for T {}` lets it be
 copied and `impl Drop for T {}` lets it be forgotten.
+
+`b'a'` is a byte as a `u8`.
 
 ## Contracts
 
@@ -111,6 +113,62 @@ fn first() -> u8
 
 [upper.wyo](../examples/upper.wyo) proves something about all of its input.
 
+## The heap
+
+`Box::new(x)` puts a value on the heap, and `*b` takes it out again, which frees the memory.
+In contracts a `Box` is what it holds and a `Vec` is a sequence.
+
+```rust
+#[total]
+fn evens(n: u32) -> Vec<u32>
+    requires { n <= 1000 }
+    ensures { len(result) == n, forall |i: int| 0 <= i && i < n ==> result[i] == 2 * i }
+{
+    let mut v: Vec<u32> = Vec::new();
+    for i in 0..n
+        invariant { len(v) == i, forall |k: int| 0 <= k && k < i ==> v[k] == 2 * k }
+    {
+        v.push(2 * i);
+    }
+    v
+}
+```
+
+- A `Vec` has `push`, `len`, `v[i]`, `&v[a..b]` and `remove_last`, which needs one element to
+  be there. It can be passed as a slice.
+- Both have to be used up, so that no memory is lost: with `drop(v)`, with `*b`, or by giving
+  them away. A `Vec` of values that may not be forgotten has to be empty for `drop`.
+- `replace(&mut x, y)` puts `y` in the place of `x` and gives the old value.
+- References cannot be kept on the heap.
+- A program that runs out of memory ends with exit code 71. The proofs do not rule that out.
+
+A type may contain itself inside of a `Box` or a `Vec`. `height(x)` is more than the height
+of everything inside of `x`, so recursion over such a value ends:
+
+```rust
+enum List { Empty, More(Box<Node>) }
+struct Node { value: u32, next: List }
+
+spec fn length(l: List) -> int decreases { height(l) } {
+    match l { Empty => 0, More(n) => 1 + length(n.next) }
+}
+
+#[total]
+fn free(l: List) -> u64
+    requires { length(l) <= 1000 }
+    ensures { result == length(l) }
+    decreases { height(l) }
+{
+    match l {
+        List::Empty => 0,
+        List::More(b) => {
+            let Node { value, next } = *b;
+            free(next) + 1
+        }
+    }
+}
+```
+
 ## References in values
 
 Structs, enums and arrays may hold shared references. Such a value borrows what they lead
@@ -169,4 +227,5 @@ fn sum(n: u32) -> u64
 ```
 
 `assert { .. }` proves something on the way and `assert { .. } by { .. }` gives it a proof
-of its own. When a goal fails, `wyo check --explain` shows what was known.
+of its own. How long the prover looks is counted in steps, so a proof that is found once is
+found on every computer. When a goal fails, `wyo check --explain` shows what was known.

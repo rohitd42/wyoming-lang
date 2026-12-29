@@ -1,0 +1,72 @@
+// Prints the lines of its input, the last one first.
+
+/// All of the input, however long it is.
+#[io]
+#[never_panics]
+fn read_all() -> Vec<u8>
+    ensures { input.new == input.old ++ result }
+{
+    let mut all: Vec<u8> = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop
+        invariant { input == input.old ++ all }
+    {
+        let n = read!(&mut buffer);
+        if n == 0 {
+            return all;
+        }
+        append(&mut all, &buffer[..n]);
+    }
+}
+
+#[total]
+fn append(to: &mut Vec<u8>, from: &[u8])
+    ensures { to.new == to.old ++ from }
+{
+    for i in 0..from.len()
+        invariant { to == to.old ++ from[0..i] }
+    {
+        to.push(from[i]);
+    }
+}
+
+/// Where each line starts.
+#[total]
+fn starts(text: &[u8]) -> Vec<usize>
+    ensures { forall |i: int| 0 <= i && i < len(result) ==> result[i] < len(text) }
+{
+    let mut out: Vec<usize> = Vec::new();
+    let mut fresh = true;
+    for i in 0..text.len()
+        invariant { forall |k: int| 0 <= k && k < len(out) ==> out[k] < i }
+    {
+        if fresh {
+            out.push(i);
+        }
+        fresh = text[i] == b'\n';
+    }
+    out
+}
+
+#[io]
+#[never_panics]
+fn main() {
+    let text = read_all();
+    let mut lines = starts(&text);
+    let mut end = text.len();
+    while lines.len() > 0
+        invariant {
+            end <= len(text),
+            forall |k: int| 0 <= k && k < len(lines) ==> lines[k] < len(text),
+        }
+        decreases { len(lines) }
+    {
+        let start = lines.remove_last();
+        if start <= end {
+            print!(&text[start..end]);
+            end = start;
+        }
+    }
+    drop(lines);
+    drop(text);
+}

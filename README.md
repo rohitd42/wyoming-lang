@@ -51,7 +51,8 @@ tested when the program runs. A file that starts with `#![dialect(Rust)]` tests 
 panics, as Rust does, and then often needs no contracts at all.
 
 [docs/language.md](docs/language.md) describes the language. [examples](examples) has a
-sort that is proven to be sorted and a permutation, a binary search, and others.
+sort that is proven to be sorted and a permutation, a linked list, a binary search, and
+others.
 
 ## Install
 
@@ -105,19 +106,21 @@ The proofs are only as good as these parts, which are tested but not proven them
 - how functions are cut into pieces, and the direct comparison of two pieces
   (`src/pieces.rs`, `src/same`)
 - proof-compiler and the Z3 solver, for what the direct comparison leaves open
-- the few dozen instructions that start and end the program and write output
-  (`src/elf.rs`), Linux, and the processor
+- the runtime, some two hundred instructions that start and end the program, read, write,
+  and hand out memory (`src/elf.rs`, `src/elf/heap.rs`), Linux, and the processor
 
 There is no proof, checked by a machine, that these parts fit together.
 [docs/design.md](docs/design.md) gives the argument in words, and how each is tested.
 
-A program that runs out of stack is killed by Linux. The proofs do not rule that out.
+A program that runs out of stack is killed by Linux, and one that runs out of memory ends
+with exit code 71. The proofs rule out neither.
 
 ## What is missing
 
 Programs that use these are refused, never accepted with a weaker meaning:
 
-- the heap, `unsafe`, threads, `async`, floats and modules
+- `unsafe`, threads, `async`, floats and modules
+- references on the heap, and types like `Rc` that share what they hold
 - mutable references inside structs or enums, references to references, and names for
   lifetimes: what a function returns borrows all that its arguments borrow
 - input and output other than `read!` and `print!`, which use the standard ones
