@@ -95,7 +95,13 @@ impl Cx<'_> {
         // Numbers without a type get theirs from the argument or the context.
         if let Some(op) = name.strip_prefix("wrapping_").and_then(|n| [("add", BinOp::Add), ("sub", BinOp::Sub), ("mul", BinOp::Mul)].into_iter().find(|(m, _)| *m == n)) {
             let [arg] = args else { return self.fail("this takes one argument") };
-            let ((a, b), ty) = self.same_type(x, arg, want)?;
+            // Methods look through references.
+            let through = match &x.kind {
+                Kind::Path(p, _) if p.len() == 1 => matches!(self.lookup(&p[0]), Some(Named::Local(l)) if self.f.locals[l].ty.is_ref()),
+                _ => false,
+            };
+            let inner = Expr { line: x.line, kind: Kind::Unary(UnOp::Deref, Rc::new(x.clone())) };
+            let ((a, b), ty) = self.same_type(if through { &inner } else { x }, arg, want)?;
             let Ty::Int(_) = ty else { return self.fail("this only works on integers") };
             return Ok((Operand::Copy(self.temp(ty.clone(), Rvalue::Wrapping(op.1, a, b)).into()), ty));
         }
@@ -307,13 +313,21 @@ impl Cx<'_> {
         let id = self.l.module.program.adts.len() as u32;
         let name = format!("{}::closure{id}", self.f.name);
         self.l.module.program.adts.push(Adt { name: name.clone(), is_enum: false, variants: vec![(name.clone(), fields)], copy: true, droppable: true, invariants: vec![] });
+        let ret = match &c.ret {
+            Some(t) => t.clone(),
+            None => {
+                let ty = self.result_of(c)?;
+                subst.insert("type of the result".into(), ty);
+                TyExpr::Name("type of the result".into(), vec![])
+            }
+        };
         let body = Block { stmts: vec![], last: Some(Rc::new(c.body.clone())) };
         let f = Function {
             line: self.line,
             name: name.clone(),
             generics: vec![],
             params,
-            ret: c.ret.clone().unwrap_or(TyExpr::Unit),
+            ret,
             contract: c.contract.clone(),
             promises: self.f.promises,
             body: Some(body),
@@ -323,6 +337,22 @@ impl Cx<'_> {
         let ty = Ty::Adt(id);
         let t = self.temp(ty.clone(), Rvalue::Aggregate(id, 0, values));
         Ok((self.used(t), ty))
+    }
+
+    /// The type of a closure's body, found by translating it here and forgetting that.
+    fn result_of(&mut self, c: &Closure) -> Res<Ty> {
+        let before = (self.f.clone(), self.guessed.clone(), self.cur, self.dead);
+        self.open();
+        for p in &c.params {
+            let subst = self.subst.clone();
+            let ty = self.l.ty(self.line, &p.ty, &subst)?;
+            let l = self.local(&p.name, ty, true);
+            self.bind(&p.name, Named::Local(l));
+        }
+        let (_, ty) = self.expr(&c.body, None)?;
+        self.scopes.pop();
+        (self.f, self.guessed, self.cur, self.dead) = before;
+        Ok(ty)
     }
 
     fn call_closure(&mut self, l: usize, args: Vec<Arg>) -> Res<Value> {

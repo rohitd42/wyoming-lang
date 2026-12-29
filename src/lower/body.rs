@@ -13,16 +13,16 @@ pub(super) struct Cx<'a> {
     /// Locals whose type is only a guess, with the number of the variable it began with.
     pub guessed: HashMap<Local, usize>,
     sites: usize,
-    cur: usize,
+    pub cur: usize,
     pub line: u32,
     /// Control cannot reach the current block.
     pub dead: bool,
     /// The names of each open block, and the locals that go away at its end.
-    scopes: Vec<Open>,
+    pub scopes: Vec<Open>,
     loops: Vec<LoopCx>,
 }
 
-type Open = (Vec<(String, Named)>, Vec<Local>);
+pub(super) type Open = (Vec<(String, Named)>, Vec<Local>);
 
 struct LoopCx {
     again: usize,

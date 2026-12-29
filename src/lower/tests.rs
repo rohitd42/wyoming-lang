@@ -63,7 +63,7 @@ fn methods_traits_and_closures() {
         impl Square { fn new(side: u32) -> Self { Self { side } } fn grow(&mut self) { self.side += 1; } }
         fn total<S: Shape>(s: &S) -> u32 { s.area() }
         fn apply<F: Fn(u32) -> u32>(f: F, x: u32) -> u32 { f(x) }
-        fn main() { let mut s = Square::new(3); s.grow(); let t = total(&s); let k = 2; apply(|x: u32| -> u32 { x + t }, 5); }";
+        fn main() { let mut s = Square::new(3); s.grow(); let t = total(&s); let k = 2; apply(|x: u32| -> u32 { x + t }, 5); apply(|x: u32| x + t, 5); let r = &mut s.side; *r = r.wrapping_mul(3); }";
     shows(text, "main", &["Square::new(3u32)", "Square::grow(", "total<Square>("]);
     let m = module(text).unwrap();
     assert_eq!(m.program.find("Square::Shape::area").unwrap().contract.ensures.len(), 2);
