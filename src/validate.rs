@@ -71,7 +71,7 @@ fn fine(p: &Program) -> Vec<String> {
         // Constants are in memory of their own, that nobody hands out as something else.
         "pointers from the caller do not point into global variables".into(),
     ];
-    let mut names = ["read", "heap.new", "heap.free", "heap.grow"].map(String::from).to_vec();
+    let mut names = ["read", "heap.new", "heap.free", "heap.grow", "thread.join"].map(String::from).to_vec();
     names.extend((0..p.functions.len()).map(|id| Names::Numbered.of(p, id)));
     names.extend((0..p.functions.iter().map(|f| f.blocks.len()).max().unwrap_or(0)).map(pieces::name));
     names.extend([LARGE_COPY.into(), LARGE_FILL.into()].into_iter().chain([2, 4, 8].map(llvm::repeat_name)));

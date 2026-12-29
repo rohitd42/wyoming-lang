@@ -187,7 +187,7 @@ fn mistakes_in(seed: u64, hints: bool, which: fn(&Function) -> bool) {
             let Some(hint) = wrong_hint(&mut r, &mut codes[id]) else { continue };
             what = format!("{what}, and {hint}");
         }
-        let e = executable(&codes, main);
+        let e = executable(p, &codes, main);
         cases.push((p.functions[id].name.clone(), pieces(p, &e, id), e.file, what));
     }
     let fine = fine(p);
@@ -266,6 +266,10 @@ fn loops_inside_of_loops() {
         }
         fn table(s: &mut [u32], w: usize) { for i in 0..w { for j in 0..w { for k in 0..w { s[i * w + j] = (k as u32) ^ s[j]; } } } }
         fn main() {}");
+}
+#[test]
+fn values_from_the_heap_outlive_their_memory() {
+    valid("fn f(b: Box<Box<u64>>) -> u64 { let c = *b; let n = *c; drop(c); n } fn main() { f(Box::new(Box::new(5))); }");
 }
 #[test]
 fn large_arrays() {

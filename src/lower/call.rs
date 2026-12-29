@@ -14,6 +14,9 @@ enum Arg<'a> {
     Expr(&'a Expr),
 }
 
+/// Takes a value out of its `Box`, also if it could be copied. No program can write this.
+const TAKE_OUT: &str = "take out";
+
 type Found = (Rc<Impl>, Rc<Function>, Subst);
 
 impl Cx<'_> {
@@ -36,6 +39,8 @@ impl Cx<'_> {
                             self.end(End::Unreachable);
                             return Ok((Operand::Unit, Ty::Unit));
                         }
+                        ("spawn", [f, x]) => return self.spawn(f, x),
+                        ("spawn", _) => return self.fail("'spawn' takes a function and one value for it"),
                         ("drop", [x]) => return self.drop_value(x),
                         ("replace", [to, x]) => return self.replace(to, x),
                         _ => {}
@@ -152,6 +157,11 @@ impl Cx<'_> {
             let t = self.temp(ty.clone(), Rvalue::Ref(mutable, place));
             return Ok((self.used(t), ty));
         }
+        if name == TAKE_OUT {
+            let (place, ty) = self.place_of(x)?;
+            let Ty::Box(of) = &ty else { unreachable!("this is a Box") };
+            return Ok(self.act(Act::Take, vec![Operand::Move(place.local)], (**of).clone()));
+        }
         let (place, ty) = self.dereferenced(x)?;
         self.line = line;
         match (&ty, name, args) {
@@ -167,6 +177,12 @@ impl Cx<'_> {
                         (Operand::Copy(self.temp(Ty::Bool, Rvalue::Un(UnOp::Not, same)).into()), Ty::Bool)
                     }
                 });
+            }
+            (Ty::Thread(of), "join", []) => {
+                let (thread, _) = self.read(place, ty.clone())?;
+                let of = (**of).clone();
+                let (result, _) = self.act(Act::Join, vec![thread], Ty::Box(Rc::new(of.clone())));
+                return Ok(self.act(Act::Take, vec![result], of));
             }
             (Ty::Vec(_), "len", []) => return Ok((self.length(&place.then(Proj::Open)), Ty::Int(USIZE))),
             (Ty::Vec(of), "push", [x]) => {
@@ -228,6 +244,48 @@ impl Cx<'_> {
     fn lent(&mut self, place: Place, ty: Ty) -> Res<Operand> {
         self.check_mutable(&place)?;
         Ok(Operand::Move(self.temp(Ty::Ref(true, Rc::new(ty)), Rvalue::Ref(true, place))))
+    }
+
+    /// Starts a function in a thread. That is another function, which does the same but gets
+    /// and gives a `Box`. So all that a thread has to pass on is an address.
+    fn spawn(&mut self, f: &Expr, x: &Expr) -> Res<Value> {
+        let known = if let Kind::Path(path, types) = &f.kind && let ([name], []) = (path.as_slice(), types.as_slice()) && self.lookup(name).is_none() { self.l.functions.get(name) } else { None };
+        let Some(f) = known.cloned() else { return self.fail("a thread needs the name of a function first") };
+        let name = &f.name;
+        let [param] = f.params.as_slice() else { return self.fail(format!("a function for a thread takes one value, unlike '{name}'")) };
+        if !f.generics.is_empty() {
+            return self.fail(format!("'{name}' is generic, which functions for a thread cannot be yet"));
+        }
+        if f.is_async || f.is_unsafe {
+            return self.fail(format!("'{name}' is async or unsafe, so it cannot be started in a thread"));
+        }
+        if f.promises.io {
+            return self.fail(format!("'{name}' does input or output, and in a thread it would not be clear when"));
+        }
+        if !f.promises.total {
+            return self.fail(format!("'{name}' has to be '#[total]' for a thread, or 'join' could wait forever"));
+        }
+        let line = f.line;
+        let e = |kind: Kind| Expr { line, kind };
+        let boxed = |t: &TyExpr| TyExpr::Name("Box".into(), vec![t.clone()]);
+        let value = e(Kind::Method(Rc::new(e(Kind::Path(vec![param.name.clone()], vec![]))), TAKE_OUT.into(), vec![]));
+        let call = e(Kind::Call(Rc::new(e(Kind::Path(vec![name.clone()], vec![]))), vec![value]));
+        let body = e(Kind::Call(Rc::new(e(Kind::Path(vec!["Box".into(), "new".into()], vec![]))), vec![call]));
+        let apart = Function {
+            name: format!("{name} in a thread"),
+            params: vec![Param { name: param.name.clone(), mutable: false, ty: boxed(&param.ty) }],
+            ret: boxed(&f.ret),
+            body: Some(Block { stmts: vec![], last: Some(Rc::new(body)) }),
+            // A `Box` has the value of what it holds, so the contract stays as it is.
+            ..(*f).clone()
+        };
+        let of = self.l.ty(self.line, &param.ty, &Subst::new())?;
+        let (x, ty) = self.expr(x, Some(&of))?;
+        let x = self.coerce(x, ty, &of)?;
+        let (x, _) = self.act(Act::New, vec![x], Ty::Box(Rc::new(of)));
+        let id = self.l.instance(&apart.name.clone(), Rc::new(apart), Subst::new(), &[])?;
+        self.l.module.program.functions[id].in_thread = true;
+        self.emit(id, vec![x])
     }
 
     fn new_on_heap(&mut self, of: &str, name: &str, args: Vec<Arg>, want: Option<&Ty>) -> Res<Value> {
@@ -390,7 +448,11 @@ impl Cx<'_> {
     }
 
     fn emit(&mut self, function: usize, args: Vec<Operand>) -> Res<Value> {
-        let ty = self.l.module.program.functions[function].locals[0].ty.clone();
+        let f = &self.l.module.program.functions[function];
+        let ty = match &f.locals[0].ty {
+            Ty::Box(of) if f.in_thread => Ty::Thread(of.clone()),
+            ty => ty.clone(),
+        };
         let to = self.local("", ty.clone(), true);
         let next = self.new_block();
         self.end(End::Call { function, args, to, next });

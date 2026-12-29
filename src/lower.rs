@@ -246,7 +246,7 @@ impl Lowerer {
                 if let Some(t) = IntTy::named(n) {
                     return Ok(Ty::Int(t));
                 }
-                if ["Box", "Vec"].contains(&n.as_str()) && !self.module.types.contains_key(n) {
+                if ["Box", "Vec", "Thread"].contains(&n.as_str()) && !self.module.types.contains_key(n) {
                     let [of] = args.as_slice() else { return err(line, format!("'{n}' takes one type")) };
                     // An address has the same size, whatever is there.
                     let around = std::mem::take(&mut self.inside);
@@ -261,7 +261,11 @@ impl Lowerer {
     }
     fn on_heap(&mut self, line: u32, name: &str, of: Ty) -> Ty {
         self.heap.push((line, of.clone()));
-        if name == "Box" { Ty::Box(Rc::new(of)) } else { Ty::Vec(Rc::new(of)) }
+        match name {
+            "Box" => Ty::Box(Rc::new(of)),
+            "Thread" => Ty::Thread(Rc::new(of)),
+            _ => Ty::Vec(Rc::new(of)),
+        }
     }
     /// What can only be said about types when all of them are known.
     fn check_types(&self) -> Res<()> {
@@ -372,6 +376,7 @@ impl Lowerer {
             params: f.params.len(),
             contract: contract(&f.contract),
             promises: f.promises,
+            in_thread: false,
             blocks: vec![],
         });
         self.instances.insert(key, id);
@@ -403,7 +408,7 @@ impl Lowerer {
                 found.entry(n.clone()).or_insert_with(|| actual.clone());
             }
             (TyExpr::Ref(_, t), Ty::Ref(_, a)) => self.unify(t, a, names, found),
-            (TyExpr::Name(n, args), Ty::Box(a) | Ty::Vec(a)) if args.len() == 1 && (n == "Box") == matches!(actual, Ty::Box(_)) => {
+            (TyExpr::Name(n, args), Ty::Box(a) | Ty::Vec(a) | Ty::Thread(a)) if args.len() == 1 && self.module.program.show_ty(actual).starts_with(&format!("{n}<")) => {
                 self.unify(&args[0], a, names, found);
             }
             // An array or a Vec may be passed as a slice.
@@ -424,7 +429,7 @@ fn is_finite(ty: &Ty, adts: &[bool]) -> bool {
     match ty {
         Ty::Adt(id) => adts[*id as usize],
         Ty::Array(_, 0) => true,
-        Ty::Array(t, _) | Ty::Ref(_, t) | Ty::Box(t) => is_finite(t, adts),
+        Ty::Array(t, _) | Ty::Ref(_, t) | Ty::Box(t) | Ty::Thread(t) => is_finite(t, adts),
         Ty::Int(_) | Ty::Bool | Ty::Float(_) | Ty::Unit | Ty::Slice(_) | Ty::Vec(_) => true,
     }
 }

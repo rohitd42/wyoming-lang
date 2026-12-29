@@ -19,7 +19,7 @@ fn lift_all(items: Vec<Item>, regions: &[Region]) -> Lift<String> {
     let mut codes: Vec<Code> = (0..m.program.functions.len()).map(|i| codegen::function(&m.program, i).unwrap()).collect();
     codes[id("f")] = Code { items, regions: regions.to_vec(), ..Code::default() };
     let f = &m.program.functions[id("f")];
-    piece(&m.program, &executable(&codes, id("main")), id("f"), &Pieces::new(&m.program, f, BTreeSet::new()), None)
+    piece(&m.program, &executable(&m.program, &codes, id("main")), id("f"), &Pieces::new(&m.program, f, BTreeSet::new()), None)
 }
 fn insts(i: &[Inst]) -> Vec<Item> {
     i.iter().copied().map(Item::Inst).collect()

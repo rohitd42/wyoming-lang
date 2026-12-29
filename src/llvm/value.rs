@@ -386,6 +386,11 @@ impl Translator<'_> {
                 let size = self.scaled(room, &of);
                 free(&mut self.w, address, size);
             }
+            Act::Join => {
+                let thread = self.word(&args[0]);
+                let v = join(&mut self.w, thread);
+                self.assign(to, Got::Word(v));
+            }
             Act::Replace => {
                 let place = self.word(&args[0]);
                 let new = self.operand(&args[1]);

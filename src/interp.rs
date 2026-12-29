@@ -239,7 +239,7 @@ impl<'a> Machine<'a> {
                 })?;
                 Ok(Value::Int(n as i128))
             }
-            (Act::New | Act::Take, [v]) => Ok(v.clone()),
+            (Act::New | Act::Take | Act::Join, [v]) => Ok(v.clone()),
             (Act::Free, _) => Ok(Value::Unit),
             (Act::Push, [Value::Ref(p), v]) => self.at(p, |t| {
                 if let Target::One(Value::Seq(vs)) = t {

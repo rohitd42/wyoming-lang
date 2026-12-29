@@ -24,6 +24,7 @@ impl Program {
             Ty::Adt(id) => self.adts[*id as usize].name.clone(),
             Ty::Array(t, n) => format!("[{}; {n}]", self.show_ty(t)),
             Ty::Slice(t) => format!("[{}]", self.show_ty(t)),
+            Ty::Thread(t) => format!("Thread<{}>", self.show_ty(t)),
             Ty::Box(t) => format!("Box<{}>", self.show_ty(t)),
             Ty::Vec(t) => format!("Vec<{}>", self.show_ty(t)),
             Ty::Ref(m, t) => format!("&{}{}", if *m { "mut " } else { "" }, self.show_ty(t)),

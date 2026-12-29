@@ -72,6 +72,11 @@ impl Generator<'_> {
                 self.put(Inst::MultiplyBy(RSI, RAX, size, true));
                 self.out.items.push(Item::Call(Target::Free));
             }
+            Act::Join => {
+                self.word(RDI, &args[0]);
+                self.out.items.push(Item::Call(Target::Join));
+                self.assign(to, RAX);
+            }
             Act::Replace => {
                 let of = ty.target().clone();
                 if of == Ty::Unit {

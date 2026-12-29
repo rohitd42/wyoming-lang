@@ -33,6 +33,9 @@ pub enum Target {
     New,
     Free,
     Grow,
+    /// What the runtime calls itself to start a thread.
+    Spawn,
+    Join,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +47,8 @@ pub enum Item {
     Call(Target),
     /// Loads the address of the constant with this number.
     Constant(Reg, usize),
+    /// The same for a function. Only for the runtime.
+    Function(Reg, usize),
 }
 impl From<Inst> for Item {
     fn from(i: Inst) -> Item {
@@ -517,7 +522,7 @@ impl Generator<'_> {
                 self.put(Inst::Load { to, from, size: 1, signed: false });
                 self.put(Inst::With(Alu::And, to, 1, false));
             }
-            Ty::Ref(..) | Ty::Box(_) => self.put(Inst::Load { to, from, size: 8, signed: false }),
+            Ty::Ref(..) | Ty::Box(_) | Ty::Thread(_) => self.put(Inst::Load { to, from, size: 8, signed: false }),
             _ => unreachable!("{ty:?} is not a word"),
         }
     }

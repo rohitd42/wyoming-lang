@@ -62,7 +62,7 @@ pub fn words(ty: &Ty) -> Vec<Word> {
         Ty::Float(wide) => vec![Word::Int(word(*wide))],
         Ty::Unit => vec![],
         Ty::Ref(_, t) if matches!(**t, Ty::Slice(_)) => vec![Word::Address, Word::Length],
-        Ty::Ref(..) | Ty::Box(_) | Ty::Adt(_) | Ty::Array(..) | Ty::Vec(_) => vec![Word::Address],
+        Ty::Ref(..) | Ty::Box(_) | Ty::Thread(_) | Ty::Adt(_) | Ty::Array(..) | Ty::Vec(_) => vec![Word::Address],
         Ty::Slice(_) => panic!("a slice by itself"),
     }
 }
@@ -193,6 +193,10 @@ pub fn print(w: &mut Writer, address: Value, length: Value) {
 pub fn read(w: &mut Writer, address: Value, length: Value) -> Value {
     code!(w, "call i64 @read(i32 0, ptr ", address, ", i64 ", length, ")")
 }
+/// Waits for a thread. Starting it was a call, so in whole programs its result is there.
+pub fn join(w: &mut Writer, thread: Value) -> Value {
+    if w.is_piece { code!(w, "call ptr @thread.join(ptr ", thread, ")") } else { thread }
+}
 /// What the runtime does with memory. It keeps the size of nothing, so whoever frees
 /// something has to know it. Without any memory left, it ends the process.
 pub fn new(w: &mut Writer, size: Value) -> Value {
@@ -278,6 +282,7 @@ pub fn piece_declarations(p: &Program, f: &Function, pieces: &Pieces) -> String 
         let _ = writeln!(out, "declare void @{}(ptr, i{}, i64)", repeat_name(size), size * 8);
     }
     out += &float_declarations();
+    out += "declare ptr @thread.join(ptr)\n";
     let gives = result_type(&signature(f).1);
     for cut in &pieces.cuts {
         let takes: Vec<String> = pieces.takes(f, Some(*cut)).iter().map(|t| t.1.llvm()).collect();
@@ -568,7 +573,7 @@ impl Translator<'_> {
                 let byte = code!(self.w, "load i8, ptr ", address, ", align 1");
                 Got::Word(code!(self.w, "trunc i8 ", byte, " to i1"))
             }
-            Ty::Ref(..) | Ty::Box(_) => {
+            Ty::Ref(..) | Ty::Box(_) | Ty::Thread(_) => {
                 let to = code!(self.w, "load ptr, ptr ", &address, ", align 1");
                 if words(ty).len() == 1 {
                     return Got::Word(to);

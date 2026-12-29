@@ -182,8 +182,20 @@ impl Lifter<'_> {
             self.forget(&PRESERVED);
             return Ok(());
         }
-        let id = self.e.functions.iter().position(|f| f.0 == to).ok_or("a call to something that is no function")?;
+        if to == self.e.join {
+            let thread = self.pointer(RDI)?;
+            let v = llvm::join(&mut self.w, thread);
+            self.forget(&PRESERVED);
+            return self.write(RAX, Kind::Pointer, v);
+        }
+        // What starts a function in a thread does the same as the function, as far as anyone
+        // can tell. But its result is something else, so one may not stand for the other.
+        let started = self.e.threads.iter().position(|t| *t == Some(to));
+        let id = started.or(self.e.functions.iter().position(|f| f.0 == to)).ok_or("a call to something that is no function")?;
         let callee = &self.p.functions[id];
+        if callee.in_thread != started.is_some() {
+            return Err("this function belongs in a thread".into());
+        }
         let (takes, gives) = signature(callee);
         let kept: Vec<Reg> = preserved(callee).collect();
         let mut parts = vec![format!("call {} @{}(", llvm::result_type(&gives), Names::Numbered.of(self.p, id)).into()];

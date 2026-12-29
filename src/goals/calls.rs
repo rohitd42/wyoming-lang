@@ -37,7 +37,9 @@ impl Exec<'_> {
             let claim = self.specs.formula(r, &env)?;
             self.show(s, format!("what '{}' requires in line {}", g.name, r.line), claim);
         }
-        if self.f.promises.total && promises::may_call(self.p, function, self.id) {
+        // Whoever starts this function in a thread has shown the same already.
+        let is_shown = self.f.in_thread;
+        if self.f.promises.total && !is_shown && promises::may_call(self.p, function, self.id) {
             let (Some(own), Some(m)) = (self.measure, &g.contract.decreases) else {
                 return err(self.line, format!("'{}' and '{}' call each other, so to be total they need a 'decreases'", self.f.name, g.name));
             };
@@ -77,7 +79,7 @@ impl Exec<'_> {
                 s.learn(forall(i, implies(and(le(n, i), lt(i, len(end))), eq(get(end, i), get(now, i)))));
                 s.io.input = append(s.io.input, take(end, n));
             }
-            Act::New | Act::Take => result.now = now,
+            Act::New | Act::Take | Act::Join => result.now = now,
             Act::Push => {
                 // The runtime does not come back if there is no room.
                 s.learn(lt(len(now), int(i128::from(MAX_ELEMENTS))));

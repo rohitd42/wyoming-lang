@@ -70,6 +70,8 @@ pub enum Ty {
     Ref(bool, Rc<Ty>),
     /// Owns a value on the heap. Neither this nor a `Vec` leads to references.
     Box(Rc<Ty>),
+    /// A thread, which has the value that it will give.
+    Thread(Rc<Ty>),
     /// Owns any number of elements on the heap.
     Vec(Rc<Ty>),
 }
@@ -219,6 +221,8 @@ pub enum Act {
     Free,
     /// Puts a new value into a place, and gives the old one.
     Replace,
+    /// Waits for a thread, and gives the `Box` with its result.
+    Join,
 }
 
 #[derive(Clone, Debug)]
@@ -300,6 +304,9 @@ pub struct Function {
     pub params: usize,
     pub contract: Contract,
     pub promises: Promises,
+    /// Calls start this in a thread of its own, and give a `Thread` where it gives a `Box`.
+    /// The meaning is the same: nobody can tell when it runs.
+    pub in_thread: bool,
     pub blocks: Vec<Block>,
 }
 
@@ -351,7 +358,7 @@ impl Program {
             Ty::Int(_) | Ty::Bool | Ty::Float(_) | Ty::Unit | Ty::Ref(false, _) => true,
             Ty::Adt(id) => self.adts[*id as usize].copy,
             Ty::Array(t, _) => self.is_copy(t),
-            Ty::Slice(_) | Ty::Ref(true, _) | Ty::Box(_) | Ty::Vec(_) => false,
+            Ty::Slice(_) | Ty::Ref(true, _) | Ty::Box(_) | Ty::Vec(_) | Ty::Thread(_) => false,
         }
     }
     /// Whether a value of this type may go out of scope unused.
@@ -359,14 +366,14 @@ impl Program {
         match ty {
             Ty::Adt(id) => self.adts[*id as usize].copy || self.adts[*id as usize].droppable,
             Ty::Array(t, _) => self.is_droppable(t),
-            Ty::Box(_) | Ty::Vec(_) => false,
+            Ty::Box(_) | Ty::Vec(_) | Ty::Thread(_) => false,
             _ => true,
         }
     }
     /// Whether a value is a reference, or has some inside.
     pub fn has_refs(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Int(_) | Ty::Bool | Ty::Float(_) | Ty::Unit | Ty::Box(_) | Ty::Vec(_) => false,
+            Ty::Int(_) | Ty::Bool | Ty::Float(_) | Ty::Unit | Ty::Box(_) | Ty::Vec(_) | Ty::Thread(_) => false,
             Ty::Ref(..) => true,
             Ty::Adt(id) => self.adts[*id as usize].has_refs,
             Ty::Array(t, _) | Ty::Slice(t) => self.has_refs(t),
@@ -376,7 +383,7 @@ impl Program {
     fn inside(&self, ty: &Ty, seen: &mut BTreeSet<u32>) {
         match ty {
             Ty::Int(_) | Ty::Bool | Ty::Float(_) | Ty::Unit => {}
-            Ty::Array(t, _) | Ty::Slice(t) | Ty::Ref(_, t) | Ty::Box(t) | Ty::Vec(t) => self.inside(t, seen),
+            Ty::Array(t, _) | Ty::Slice(t) | Ty::Ref(_, t) | Ty::Box(t) | Ty::Vec(t) | Ty::Thread(t) => self.inside(t, seen),
             Ty::Adt(id) => {
                 if seen.insert(*id) {
                     self.adts[*id as usize].variants.iter().flat_map(|v| &v.1).for_each(|f| self.inside(&f.1, seen));

@@ -82,7 +82,7 @@ impl<'a> Specs<'a> {
             Ty::Float(wide) => self.floats[usize::from(*wide)].clone(),
             Ty::Unit => self.unit.clone(),
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Vec(t) => Sort::seq(self.sort(t)),
-            Ty::Ref(_, t) | Ty::Box(t) => self.sort(t),
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Thread(t) => self.sort(t),
             Ty::Adt(id) => {
                 if let Some(s) = self.adts.borrow().get(id) {
                     return s.clone();
@@ -105,9 +105,9 @@ impl<'a> Specs<'a> {
     /// know about its values: an integer type, or one that contains itself.
     fn named_sort(&self, line: u32, t: &TyExpr) -> Res<(Sort, Option<Ty>)> {
         Ok(match t {
-            TyExpr::Name(n, args) if !self.module.types.contains_key(n) && matches!((n.as_str(), args.len()), ("Box" | "Vec", 1)) => {
+            TyExpr::Name(n, args) if !self.module.types.contains_key(n) && matches!((n.as_str(), args.len()), ("Box" | "Vec" | "Thread", 1)) => {
                 let (sort, ty) = self.named_sort(line, &args[0])?;
-                if n == "Box" { (sort, ty) } else { (Sort::seq(sort), None) }
+                if n != "Vec" { (sort, ty) } else { (Sort::seq(sort), None) }
             }
             TyExpr::Name(n, args) => match (n.as_str(), args.as_slice()) {
                 ("int", []) => (Sort::Int, None),
@@ -144,7 +144,7 @@ impl<'a> Specs<'a> {
             Ty::Bool => vec![],
             Ty::Float(wide) => in_range(field(t, 0, 0), word(*wide)),
             Ty::Unit => vec![eq(t, self.unit())],
-            Ty::Ref(_, of) | Ty::Box(of) => self.typed_at(t, of, depth),
+            Ty::Ref(_, of) | Ty::Box(of) | Ty::Thread(of) => self.typed_at(t, of, depth),
             Ty::Vec(of) => {
                 let mut out = vec![le(len(t), int(i128::from(MAX_ELEMENTS)))];
                 out.extend(self.elements(t, of, depth));

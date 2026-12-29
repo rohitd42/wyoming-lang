@@ -31,14 +31,14 @@ fn some_at(r: &mut Random, p: &Program, ty: &Ty, depth: u32) -> Value {
         }
         Ty::Array(t, n) => Value::Seq((0..*n).map(|_| some_at(r, p, t, depth)).collect()),
         Ty::Slice(t) | Ty::Vec(t) => Value::Seq((0..if depth < 4 { r.below(6) } else { 0 }).map(|_| some_at(r, p, t, depth)).collect()),
-        Ty::Ref(_, t) | Ty::Box(t) => some_at(r, p, t, depth),
+        Ty::Ref(_, t) | Ty::Box(t) | Ty::Thread(t) => some_at(r, p, t, depth),
     }
 }
 
 /// Puts what references lead to into memory. Up to here they are what they lead to.
 fn placed(m: &mut Machine, p: &Program, ty: &Ty, v: Value) -> Value {
     match (ty, v) {
-        (Ty::Box(t), v) => placed(m, p, t, v),
+        (Ty::Box(t) | Ty::Thread(t), v) => placed(m, p, t, v),
         (Ty::Ref(_, t), v) => {
             let v = placed(m, p, t, v);
             m.lend(v)

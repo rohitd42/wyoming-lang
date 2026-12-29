@@ -40,7 +40,7 @@ impl Program {
                 (up(size, align), align)
             }
             Ty::Ref(_, t) if matches!(**t, Ty::Slice(_)) => (16, 8),
-            Ty::Ref(..) | Ty::Box(_) => (8, 8),
+            Ty::Ref(..) | Ty::Box(_) | Ty::Thread(_) => (8, 8),
             // An address, for how many elements there is room, and how many there are.
             Ty::Vec(_) => (24, 8),
             Ty::Slice(_) => panic!("a slice has no fixed size"),

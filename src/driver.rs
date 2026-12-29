@@ -139,7 +139,7 @@ pub fn build(text: &str, options: Options) -> Res<Built> {
         return err(f.line, "'main' takes nothing, returns nothing and requires nothing");
     }
     let codes = (0..p.functions.len()).map(|id| codegen::function(&p, id)).collect::<Res<Vec<_>>>()?;
-    let e = elf::executable(&codes, main);
+    let e = elf::executable(&p, &codes, main);
     let doubts = validate::validate(&p, &e, options.limit, options.threads);
     Ok(Built { file: e.file, functions: codes.len(), doubts })
 }
