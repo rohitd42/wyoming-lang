@@ -1,6 +1,8 @@
 //! What statements compute.
 
+use super::branch::small;
 use super::*;
+use crate::layout::builds_in_place;
 use crate::mir::{Rvalue, Stmt};
 use crate::syntax::{BinOp, UnOp};
 use crate::x64::Shift;
@@ -17,66 +19,97 @@ impl Generator<'_> {
             Stmt::Unpack(from, variant, to) => {
                 for (i, l) in to {
                     let part = Operand::Copy(Place::from(*from).then(Proj::Field(*variant, *i)));
-                    self.rvalue(&(*l).into(), &Rvalue::Use(part));
+                    if self.f.locals[*l].ty != Ty::Unit {
+                        self.rvalue(&(*l).into(), &Rvalue::Use(part));
+                    }
                 }
             }
             Stmt::Dead(_) | Stmt::Proof(..) => {}
         }
     }
 
+    /// Where to compute a word: in its own register, unless something that is read later
+    /// is there.
+    pub(super) fn register_for(&self, place: &Place, later: &[&Operand]) -> Reg {
+        match self.spots[place.local] {
+            Spot::Word(Cell::Register(r)) if place.proj.is_empty() && !later.iter().any(|o| self.uses(o, r)) => r,
+            _ => RAX,
+        }
+    }
+
     fn rvalue(&mut self, place: &Place, r: &Rvalue) {
         let ty = self.p.place_ty(self.f, place);
-        match r {
+        let nowhere = matches!(self.spots[place.local], Spot::Nothing | Spot::Fixed(_));
+        if nowhere {
+            return;
+        }
+        let register = |g: &Self, later: &[&Operand]| g.register_for(place, later);
+        let result = match r {
             Rvalue::Use(o) if is_bulky(&ty) => {
-                let to = self.at(place).0;
-                return self.copy(to, o, self.p.layout(&ty).0);
+                let from = self.bulk(o);
+                let to = self.at(place, RDI, RCX).0;
+                return self.copy(to, from, self.p.layout(&ty).0);
             }
-            Rvalue::Use(o) => match words(&ty).len() {
-                0 => return,
-                1 => self.word(RAX, o),
-                _ => {
-                    let (a, n) = self.pair(o);
-                    self.fetch(RAX, a);
-                    self.fetch(RDX, n);
-                }
-            },
-            Rvalue::Bin(op, a, b) | Rvalue::Wrapping(op, a, b) => self.binary(*op, a, b),
-            Rvalue::Fits(op, a, b) => self.fits(*op, a, b),
-            Rvalue::Un(UnOp::Not, a) => {
-                self.word(RAX, a);
-                match self.word_of(a) {
-                    Word::Int(t) => {
-                        self.put(Inst::With(Alu::Xor, RAX, -1, true));
-                        self.narrow(RAX, t);
-                    }
-                    _ => self.put(Inst::With(Alu::Xor, RAX, 1, true)),
-                }
+            Rvalue::Use(o) if words(&ty).len() == 2 => {
+                let (a, n) = self.pair(o);
+                return self.assign_pair(place, Source::Cell(a), Source::Cell(n));
             }
-            Rvalue::Un(..) => unreachable!("an operator that does not exist here"),
+            Rvalue::Use(o) => {
+                let to = register(self, &[]);
+                self.word_in(o, to)
+            }
+            Rvalue::Bin(op, a, b) | Rvalue::Wrapping(op, a, b) => self.binary(place, *op, a, b),
+            Rvalue::Fits(..) | Rvalue::Un(UnOp::Not, _) if !matches!((r, &ty), (Rvalue::Un(..), Ty::Int(_))) => {
+                let test = self.test(r);
+                let to = register(self, &[]);
+                self.answer(test, to);
+                to
+            }
+            Rvalue::Un(_, a) => {
+                let Word::Int(t) = self.word_of(a) else { unreachable!("an operator that does not exist here") };
+                let to = register(self, &[]);
+                self.word(to, a);
+                self.put(Inst::With(Alu::Xor, to, -1, t.signed || t.bits == 64));
+                if t.bits < 32 && !t.signed {
+                    self.narrow(to, to, t);
+                }
+                to
+            }
+            Rvalue::Fits(..) => unreachable!("this is always a test"),
             Rvalue::Ref(_, p) => {
-                let (m, length, _) = self.at(p);
-                self.address(RAX, m);
-                if let (Some(n), 2) = (length, words(&ty).len()) {
-                    self.bring(RDX, n);
+                let (m, length, _) = self.at(p, RDX, RCX);
+                if words(&ty).len() == 2 {
+                    self.address(RAX, m);
+                    self.bring(RDX, length.expect("a slice has a length"));
+                    return self.assign_pair(place, Source::Cell(Cell::Register(RAX)), Source::Cell(Cell::Register(RDX)));
                 }
+                let to = register(self, &[]);
+                self.address(to, m);
+                to
             }
             Rvalue::Slice(_, p, from, to) => {
-                let (m, _, of) = self.at(p);
-                self.address(RAX, m);
-                // Places use other registers.
-                self.word(RCX, from);
-                self.word(RDX, to);
-                self.put(Inst::Binary(Alu::Sub, RDX, RCX, true));
-                let of = self.p.project(&of, &Proj::Index(0));
-                self.advance(RAX, RCX, &of);
+                self.slice(p, from, to);
+                return self.assign_pair(place, Source::Cell(Cell::Register(RAX)), Source::Cell(Cell::Register(RDX)));
             }
             Rvalue::Len(p) => {
-                let length = self.at(p).1.expect("this has a length");
-                self.bring(RAX, length);
+                let length = self.at(p, RDX, RCX).1.expect("this has a length");
+                let to = register(self, &[]);
+                self.bring(to, length);
+                to
             }
-            Rvalue::Cast(a, to) => {
-                self.word(RAX, a);
-                self.narrow(RAX, *to);
+            Rvalue::Cast(a, t) => {
+                let to = register(self, &[]);
+                let from = self.word_in(a, to);
+                let fits = match self.word_of(a) {
+                    Word::Int(f) => f == *t || f.bits < t.bits && (t.signed || !f.signed),
+                    _ => true,
+                };
+                if fits || t.bits == 64 {
+                    from
+                } else {
+                    self.narrow(to, from, *t);
+                    to
+                }
             }
             Rvalue::Aggregate(id, variant, fields) => {
                 let first = self.p.adts[*id as usize].is_enum.then_some(*variant);
@@ -88,22 +121,54 @@ impl Generator<'_> {
             }
             Rvalue::Repeat(x, _) => return self.repeat(place, &ty, x),
             Rvalue::Discr(p) => {
-                let from = self.at(p).0;
-                self.put(Inst::Load { to: RAX, from, size: 4, signed: true });
+                let from = self.at(p, RDX, RCX).0;
+                let to = register(self, &[]);
+                self.put(Inst::Load { to, from, size: 4, signed: true });
+                to
             }
             Rvalue::Bytes(b) => {
                 self.out.constants.push(b.clone());
                 self.out.items.push(Item::Constant(RAX, self.out.constants.len() - 1));
-                self.put(Inst::Set(RDX, b.len() as u64));
+                return self.assign_pair(place, Source::Cell(Cell::Register(RAX)), Source::Number(b.len() as u64));
             }
-        }
-        self.assign(place);
+        };
+        self.assign(place, result);
     }
 
-    /// Fills the register from the lowest bits.
-    fn narrow(&mut self, r: Reg, t: IntTy) {
+    /// The address goes to `rax`, and the length to `rdx`.
+    fn slice(&mut self, p: &Place, from: &Operand, to: &Operand) {
+        let (m, _, of) = self.at(p, RDX, RCX);
+        self.address(RAX, m);
+        let one = self.p.project(&of, &Proj::Index(0));
+        let size = self.p.layout(&one).0;
+        // Loading the second one may use both registers, but loading the first does so
+        // after it only if it is not a plain word.
+        let waits = self.number(from).is_none() && self.cell(from).is_none();
+        if waits {
+            self.word(RCX, from);
+            let at = self.space(8);
+            self.save(at, RCX);
+            self.word(RDX, to);
+            self.fetch(RCX, at);
+        } else {
+            self.word(RDX, to);
+            self.word(RCX, from);
+        }
+        self.put(Inst::Binary(Alu::Sub, RDX, RCX, true));
+        let index = if [1, 2, 4, 8].contains(&size) {
+            (RCX, size as u8)
+        } else {
+            let size = self.further(0, size);
+            self.put(Inst::MultiplyBy(RCX, RCX, size, true));
+            (RCX, 1)
+        };
+        self.put(Inst::Address(RAX, Mem { index: Some(index), ..Mem::at(RAX, 0) }));
+    }
+
+    /// Fills a register from the lowest bits of another one.
+    pub(super) fn narrow(&mut self, to: Reg, from: Reg, t: IntTy) {
         if t.bits < 64 {
-            self.put(Inst::Extend { to: r, from: r, size: t.bytes() as u8, signed: t.signed });
+            self.put(Inst::Extend { to, from, size: t.bytes() as u8, signed: t.signed });
         }
     }
 
@@ -114,23 +179,11 @@ impl Generator<'_> {
         }
         (Source::Region(self.region(size)), false)
     }
-    pub(super) fn fill(&mut self, to: Source, size: u64) {
-        self.repeated(to, 1, size);
-    }
-    fn repeated(&mut self, to: Source, one: u64, count: u64) {
-        self.bring(RDI, to);
-        self.put(Inst::Set(RCX, count));
-        self.put(Inst::Fill(one as u8));
-    }
     /// Copies a finished value to its place.
     fn built(&mut self, place: &Place, from: Source, size: u64) {
-        if size > 0 {
-            let to = self.at(place).0;
-            self.address(RDI, to);
-            self.bring(RSI, from);
-            self.put(Inst::Set(RCX, size));
-            self.put(Inst::CopyBytes);
-        }
+        let Source::Region(from) = from else { unreachable!("it was built in the frame") };
+        let to = self.at(place, RDI, RCX).0;
+        self.copy(to, slot(from), size);
     }
 
     fn build(&mut self, place: &Place, ty: &Ty, parts: &[Operand], offset: impl Fn(&Self, usize) -> u64, variant: Option<u32>) {
@@ -149,16 +202,10 @@ impl Generator<'_> {
             }));
         }
         let (to, there) = self.target(place, size, parts);
-        if size > 0 {
-            self.put(Inst::Set(RAX, 0));
-            self.fill(to, size);
-        }
-        let part = |g: &mut Self, plus: u64| match to {
-            Source::Region(at) => slot(at + plus as i32),
-            _ => {
-                g.bring(COUNT, to);
-                Mem::at(COUNT, plus as i32)
-            }
+        self.clear(to, size);
+        let part = |g: &mut Self, plus: u64| {
+            let m = g.memory(to);
+            Mem { plus: m.plus + plus as i32, ..m }
         };
         if let Some(v) = variant {
             self.put(Inst::Set(RAX, u64::from(v)));
@@ -170,15 +217,16 @@ impl Generator<'_> {
             let size = self.p.layout(&ty).0;
             let plus = offset(self, i);
             if is_bulky(&ty) {
+                let from = self.bulk(o);
                 let to = part(self, plus);
-                self.copy(to, o, size);
+                self.copy(to, from, size);
             } else if ty != Ty::Unit {
-                match wait {
-                    Some(at) => self.fetch(RAX, at),
-                    None => self.word(RAX, o),
-                }
+                let from = match wait {
+                    Some(at) => self.held(Cell::Slot(at), RAX),
+                    None => self.word_in(o, RAX),
+                };
                 let to = part(self, plus);
-                self.put(Inst::Store { to, from: RAX, size: size as u8 });
+                self.put(Inst::Store { to, from, size: size as u8 });
             }
         }
         if !there {
@@ -190,125 +238,159 @@ impl Generator<'_> {
         let Ty::Array(of, _) = ty else { unreachable!() };
         let (one, size) = (self.p.layout(of).0, self.p.layout(ty).0);
         let bulky = is_bulky(of);
-        if !bulky && size > 0 {
+        let zero = matches!(x, Operand::Int(0, _) | Operand::Bool(false)) || one == 1 && !bulky && self.number(x) == Some(0);
+        if !bulky && size > 0 && !zero {
             self.word(RAX, x);
         }
         let (to, there) = self.target(place, size, std::slice::from_ref(x));
         if size == 0 {
             return;
         }
-        if one == 1 && !bulky || matches!(x, Operand::Int(0, _) | Operand::Bool(false)) {
-            self.fill(to, size);
+        if zero {
+            self.clear(to, size);
         } else if !bulky {
             self.repeated(to, one, size / one);
         } else {
-            self.bulk(RDX, x);
-            self.bring(BASE, to);
-            self.put(Inst::Set(COUNT, 0));
-            let again = self.label();
-            self.out.items.push(Item::Label(again));
-            self.put(Inst::Move(RDI, BASE));
-            self.put(Inst::Binary(Alu::Add, RDI, COUNT, true));
-            self.put(Inst::Move(RSI, RDX));
-            self.put(Inst::Set(RCX, one));
-            self.put(Inst::CopyBytes);
-            self.put(Inst::With(Alu::Add, COUNT, one as i32, true));
-            self.put(Inst::With(Alu::Compare, COUNT, size as i32, true));
-            self.out.items.push(Item::Branch(Cond::NotEqual, again));
+            self.repeat_bulky(to, x, one, size);
         }
         if !there {
             self.built(place, to, size);
         }
     }
-
-    fn flag(&mut self, c: Cond, to: Reg) {
-        self.put(Inst::Flag(c, to));
-        self.put(Inst::Extend { to, from: to, size: 1, signed: false });
-    }
-
-    /// Both operands, in `rax` and `rcx`.
-    fn both(&mut self, a: &Operand, b: &Operand) {
-        self.word(RAX, a);
-        self.word(RCX, b);
-    }
-
-    fn binary(&mut self, op: BinOp, a: &Operand, b: &Operand) {
-        self.both(a, b);
-        let t = if let Word::Int(t) = self.word_of(a) { Some(t) } else { None };
-        let signed = t.is_some_and(|t| t.signed);
-        let pick = |s: Cond, u: Cond| if signed { s } else { u };
-        let cond = match op {
-            BinOp::Eq => Cond::Equal,
-            BinOp::Ne => Cond::NotEqual,
-            BinOp::Lt => pick(Cond::Less, Cond::Below),
-            BinOp::Le => pick(Cond::LessEqual, Cond::BelowEqual),
-            BinOp::Gt => pick(Cond::Greater, Cond::Above),
-            BinOp::Ge => pick(Cond::GreaterEqual, Cond::AboveEqual),
-            BinOp::Add => return self.wrapped(Inst::Binary(Alu::Add, RAX, RCX, true), t),
-            BinOp::Sub => return self.wrapped(Inst::Binary(Alu::Sub, RAX, RCX, true), t),
-            BinOp::Mul => return self.wrapped(Inst::Multiply(RAX, RCX, true), t),
-            BinOp::BitAnd => return self.put(Inst::Binary(Alu::And, RAX, RCX, true)),
-            BinOp::BitOr => return self.put(Inst::Binary(Alu::Or, RAX, RCX, true)),
-            BinOp::BitXor => return self.put(Inst::Binary(Alu::Xor, RAX, RCX, true)),
-            BinOp::Shl => return self.wrapped(Inst::Shift(Shift::Left, RAX), t),
-            BinOp::Shr => return self.put(Inst::Shift(if signed { Shift::SignedRight } else { Shift::Right }, RAX)),
-            BinOp::Div | BinOp::Rem => {
-                let t = t.unwrap();
-                let wide = t.bits == 64;
-                self.put(if signed { Inst::Sign { wide } } else { Inst::Set(RDX, 0) });
-                self.put(Inst::Divide { by: RCX, signed, wide });
-                if op == BinOp::Rem {
-                    self.put(Inst::Move(RAX, RDX));
-                }
-                return self.narrow(RAX, t);
-            }
-            BinOp::And | BinOp::Or | BinOp::Implies | BinOp::Join => unreachable!("{op:?} is not computed"),
-        };
-        self.put(Inst::Binary(Alu::Compare, RAX, RCX, true));
-        self.flag(cond, RAX);
-    }
-    fn wrapped(&mut self, i: Inst, t: Option<IntTy>) {
-        self.put(i);
-        self.narrow(RAX, t.expect("arithmetic is on integers"));
-    }
-
-    fn fits(&mut self, op: BinOp, a: &Operand, b: &Operand) {
-        let Word::Int(t) = self.word_of(a) else { return self.put(Inst::Set(RAX, 1)) };
-        self.both(a, b);
-        let exact = match op {
-            BinOp::Add => Inst::Binary(Alu::Add, RAX, RCX, true),
-            BinOp::Sub => Inst::Binary(Alu::Sub, RAX, RCX, true),
-            BinOp::Mul if t.bits == 64 && !t.signed => Inst::MultiplyWide(RCX),
-            BinOp::Mul => Inst::Multiply(RAX, RCX, true),
-            BinOp::Shl | BinOp::Shr => {
-                self.put(Inst::With(Alu::Compare, RCX, t.bits as i32, true));
-                return self.flag(Cond::Below, RAX);
-            }
-            BinOp::Div | BinOp::Rem => {
-                self.put(Inst::With(Alu::Compare, RCX, 0, true));
-                self.flag(Cond::NotEqual, RDX);
-                if t.signed {
-                    // The least number and -1 have no quotient.
-                    self.put(Inst::With(Alu::Compare, RCX, -1, true));
-                    self.flag(Cond::NotEqual, RCX);
-                    self.put(Inst::Set(SIZE, t.min() as i64 as u64));
-                    self.put(Inst::Binary(Alu::Compare, RAX, SIZE, true));
-                    self.flag(Cond::NotEqual, RAX);
-                    self.put(Inst::Binary(Alu::Or, RAX, RCX, true));
-                    return self.put(Inst::Binary(Alu::And, RAX, RDX, true));
-                }
-                return self.put(Inst::Move(RAX, RDX));
-            }
-            _ => return self.put(Inst::Set(RAX, 1)),
-        };
-        self.put(exact);
-        if t.bits == 64 {
-            let carry = !t.signed && op != BinOp::Mul;
-            return self.flag(if carry { Cond::AboveEqual } else { Cond::NoOverflow }, RAX);
+    fn repeat_bulky(&mut self, to: Source, x: &Operand, one: u64, size: u64) {
+        let from = self.bulk(x);
+        let again = self.label();
+        // The copy needs `rcx` for itself if it is large.
+        let small = one <= SMALL;
+        let count = if small { RCX } else { RDX };
+        if !small {
+            self.address(RAX, from);
         }
-        self.put(Inst::Move(RDX, RAX));
-        self.narrow(RDX, t);
-        self.put(Inst::Binary(Alu::Compare, RDX, RAX, true));
-        self.flag(Cond::Equal, RAX);
+        self.put(Inst::Set(count, 0));
+        if small {
+            self.bring(RDI, to);
+        }
+        self.out.items.push(Item::Label(again));
+        if small {
+            self.copy(Mem { index: Some((count, 1)), ..Mem::at(RDI, 0) }, from, one);
+        } else {
+            self.bring(RDI, to);
+            self.put(Inst::Binary(Alu::Add, RDI, count, true));
+            self.copy(Mem::at(RDI, 0), Mem::at(RAX, 0), one);
+        }
+        self.put(Inst::With(Alu::Add, count, one as i32, true));
+        self.put(Inst::With(Alu::Compare, count, size as i32, true));
+        self.out.items.push(Item::Branch(Cond::NotEqual, again));
+    }
+
+    /// Computes a word, and tells where it is then.
+    fn binary(&mut self, place: &Place, op: BinOp, a: &Operand, b: &Operand) -> Reg {
+        let t = match self.word_of(a) {
+            Word::Int(t) => Some(t),
+            _ => None,
+        };
+        match op {
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let test = self.test(&Rvalue::Bin(op, a.clone(), b.clone()));
+                let to = self.register_for(place, &[]);
+                self.answer(test, to);
+                to
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let to = self.register_for(place, &[b]);
+                let t = t.expect("arithmetic is on integers");
+                self.arithmetic(op, a, b, to, t.bits == 64);
+                if t.signed || t.bits < 32 {
+                    self.narrow(to, to, t);
+                }
+                to
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                let to = self.register_for(place, &[b]);
+                self.arithmetic(op, a, b, to, t.is_some_and(|t| t.signed || t.bits == 64));
+                to
+            }
+            BinOp::Shl | BinOp::Shr => self.shift(place, op, a, b, t.expect("integers are shifted")),
+            BinOp::Div | BinOp::Rem => self.divide(place, op, a, b, t.expect("integers are divided")),
+            BinOp::And | BinOp::Or | BinOp::Implies | BinOp::Join => unreachable!("{op:?} is not computed"),
+        }
+    }
+
+    /// One instruction on two operands. The result still has to be narrowed.
+    pub(super) fn arithmetic(&mut self, op: BinOp, a: &Operand, b: &Operand, to: Reg, wide: bool) {
+        // A number is best as the second one, and what is there already as the first.
+        let swap = op != BinOp::Sub && self.number(a).is_some() && self.number(b).is_none();
+        let swap = swap && !self.uses(a, to);
+        let (a, b) = if swap { (b, a) } else { (a, b) };
+        let n = self.number(b).and_then(|n| small(n, wide));
+        if let (BinOp::Mul, Some(n)) = (op, n) {
+            let from = self.word_in(a, to);
+            return self.put(Inst::MultiplyBy(to, from, n, wide));
+        }
+        self.word(to, a);
+        let op = match op {
+            BinOp::Add => Alu::Add,
+            BinOp::Sub => Alu::Sub,
+            BinOp::BitAnd => Alu::And,
+            BinOp::BitOr => Alu::Or,
+            BinOp::BitXor => Alu::Xor,
+            _ => {
+                let by = self.word_in(b, RCX);
+                return self.put(Inst::Multiply(to, by, wide));
+            }
+        };
+        if let Some(n) = n {
+            return self.put(Inst::With(op, to, n, wide));
+        }
+        let by = self.word_in(b, RCX);
+        self.put(Inst::Binary(op, to, by, wide));
+    }
+
+    fn shift(&mut self, place: &Place, op: BinOp, a: &Operand, b: &Operand, t: IntTy) -> Reg {
+        let how = match op {
+            BinOp::Shl => Shift::Left,
+            _ if t.signed => Shift::SignedRight,
+            _ => Shift::Right,
+        };
+        let to = self.register_for(place, &[b]);
+        self.word(to, a);
+        match self.number(b) {
+            Some(n) => {
+                if n & 63 != 0 {
+                    self.put(Inst::ShiftBy(how, to, (n & 63) as u8));
+                }
+            }
+            None => {
+                self.word(RCX, b);
+                self.put(Inst::Shift(how, to));
+            }
+        }
+        if op == BinOp::Shl {
+            self.narrow(to, to, t);
+        }
+        to
+    }
+
+    fn divide(&mut self, place: &Place, op: BinOp, a: &Operand, b: &Operand, t: IntTy) -> Reg {
+        let (rest, wide) = (op == BinOp::Rem, t.bits == 64);
+        if let Some(n) = self.number(b).filter(|n| !t.signed && n.is_power_of_two() && *n < 1 << 31) {
+            let to = self.register_for(place, &[]);
+            self.word(to, a);
+            if rest {
+                self.put(Inst::With(Alu::And, to, n as i32 - 1, wide));
+            } else if n > 1 {
+                self.put(Inst::ShiftBy(Shift::Right, to, n.trailing_zeros() as u8));
+            }
+            return to;
+        }
+        self.word(RAX, a);
+        let by = self.word_in(b, RCX);
+        self.put(if t.signed { Inst::Sign { wide } } else { Inst::Set(RDX, 0) });
+        self.put(Inst::Divide { by, signed: t.signed, wide });
+        let from = if rest { RDX } else { RAX };
+        if t.signed || t.bits < 32 {
+            self.narrow(from, from, t);
+        }
+        from
     }
 }
