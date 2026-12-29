@@ -1,0 +1,131 @@
+# The language
+
+Wyoming looks like Rust and mostly means the same. This page covers what is there, and
+what differs.
+
+## Code
+
+- **Types:** `u8` to `u64`, `i8` to `i64`, `usize`, `isize`, `bool`, `()`, arrays `[T; n]`,
+  slices `&[T]` and `&mut [T]`, `&T`, `&mut T`, structs with named fields, enums, and
+  generics over types.
+- **Statements:** `let`, assignment, `if`, `match`, `while`, `for i in a..b`, `loop`,
+  `break`, `continue`, `return`, `panic!()`, `print!("text")` and `print!(&bytes)`.
+- **Methods, traits and closures:** `impl`, `trait`, and parameters like `f: F` with
+  `F: Fn(u32) -> u32`. Each use gets its own copy, as in Rust.
+- `wrapping_add`, `wrapping_sub` and `wrapping_mul` keep the lowest bits.
+
+A value has to be used up unless its type says otherwise. `impl Copy for T {}` lets it be
+copied and `impl Drop for T {}` lets it be forgotten.
+
+## Contracts
+
+```rust
+#[total]
+fn largest(s: &[u32]) -> u32
+    requires { len(s) > 0 }
+    ensures { forall |i: int| 0 <= i && i < len(s) ==> s[i] <= result }
+{
+    let mut best = s[0];
+    for i in 1..s.len()
+        invariant { forall |k: int| 0 <= k && k < i ==> s[k] <= best }
+    {
+        if s[i] > best {
+            best = s[i];
+        }
+    }
+    best
+}
+```
+
+Contracts are about values: every integer is a number without limits, and a slice or array
+is a sequence. They leave no trace in the executable.
+
+| Written | Meaning |
+|---|---|
+| `result` | what the function returns |
+| `x.old`, `x.new` | what `x: &mut T` leads to at the call, and when the borrow ends |
+| `output.old`, `output.new` | everything printed before and after, in `#[io]` functions |
+| `len(s)`, `s[i]`, `s[a..b]`, `s ++ t`, `[a, b]` | sequences |
+| `==>`, `forall \|i: int\| ..`, `exists \|i: int\| ..` | logic |
+| `x is Some` | which variant an enum holds |
+
+A mutable reference shows both of its values in a contract:
+
+```rust
+#[total]
+fn add_one(n: &mut u32)
+    requires { n.old < 1000 }
+    ensures { n.new == n.old + 1 }
+{
+    *n += 1;
+}
+
+#[total]
+fn main() {
+    let mut a = 5u32;
+    add_one(&mut a);
+    proof { assert { a == 6 } }
+}
+```
+
+## Loops
+
+What a loop changes is forgotten at its start, except for what `invariant` says. In a
+`#[total]` function a `while` loop needs `decreases`: a number that gets smaller each round
+and starts at 0 or more. For `for` loops that is known.
+
+## Types with a rule
+
+Code that makes a value proves the rule, and code that gets one may rely on it. Such a
+value cannot change in parts.
+
+```rust
+struct Range { lo: u32, hi: u32 } invariant { self.lo <= self.hi }
+impl Copy for Range {}
+
+#[total]
+fn length(r: Range) -> u32
+    ensures { result == r.hi - r.lo }
+{
+    r.hi - r.lo
+}
+```
+
+## Helping the prover
+
+`spec fn` defines something to talk about, `lemma` proves something about it, and a
+`proof` block uses it in code. Lemmas may be recursive, which is proof by induction.
+
+```rust
+spec fn sum_to(n: int) -> int decreases { n } {
+    if n <= 0 { 0 } else { n + sum_to(n - 1) }
+}
+
+lemma formula(n: int)
+    requires { 0 <= n }
+    ensures { sum_to(n) * 2 == n * (n + 1) }
+    decreases { n }
+{
+    if n > 0 {
+        formula(n - 1);
+    }
+}
+
+#[total]
+fn sum(n: u32) -> u64
+    requires { n <= 1000 }
+    ensures { result * 2 == n * (n + 1) }
+{
+    let mut out = 0u64;
+    for i in 0..n
+        invariant { out == sum_to(i), i <= n, out <= i * 1000 }
+    {
+        out += (i as u64) + 1;
+    }
+    proof { formula(n); }
+    out
+}
+```
+
+`assert { .. }` proves something on the way and `assert { .. } by { .. }` gives it a proof
+of its own. When a goal fails, `wyo check --explain` shows what was known.

@@ -40,10 +40,65 @@ run time. In files with `#![dialect(Rust)]` both are tested and panic, as in Rus
 | `#[never_panics]` | also no panic |
 | `#[total]` | also terminates |
 
+## The argument
+
+**Claim.** If `wyo build` writes a file without `--unproved`, then each run of it prints
+what `main` prints in some run of the MIR, ends the same way, and keeps every contract,
+unless the system stops it: for lack of stack, on a failed write, or by a signal.
+
+1. *Ownership.* `borrow::solve` claims which locals hold a value and what each reference
+   may lead to. `borrow::check` confirms that these claims follow from each other,
+   statement by statement. So when a mutable reference is used, nothing else reaches its
+   value, and a function can be described by values alone.
+2. *Goals.* `goals` walks through each path of a function with symbolic values. Where MIR
+   could fault, a call requires something, or a contract promises something, it leaves a
+   goal. Loops are cut at their start: the invariant is proven on arrival and after each
+   round, and otherwise everything that the loop may change is unknown. Calls are known
+   by their contract only.
+3. *Mutable references.* One is a pair: the value now, and the value it will have when the
+   borrow ends, which is fixed in advance but unknown. When a reference goes away, both
+   are the same. The lender continues with the second.
+4. *Proofs.* A proof is a list of steps that change a set of facts, and ends when they
+   contain `false`. The kernel carries out each step itself.
+5. *Contracts hold together.* That a function keeps its contract may rest on the contracts
+   of those it calls, also of itself. For a run that returns, this follows by induction on
+   its length. For `#[total]` functions, what is in `decreases` gets smaller with each
+   round and each recursive call.
+6. *Machine code.* Next section.
+
 ## From MIR to bytes
 
-The code generator is not trusted. After the executable is written, the bytes of each
-function are decoded again, translated to LLVM IR, and compared with a direct
-translation of the MIR by [proof-compiler](https://github.com/rohitd42/proof-compiler).
-This is translation validation: the claim is about this executable, not about the
-compiler for all inputs.
+The code generator is not trusted. After the executable is put together, `lift` reads it
+back as Linux would load it, decodes each function, and says in LLVM IR what it does.
+proof-compiler then proves that this equals `llvm`'s translation of the MIR, for all
+inputs. This is translation validation: the claim is about this executable, not about the
+compiler.
+
+- Functions are compared one by one. A call becomes a call to something unknown, which
+  does the same on both sides if it gets the same arguments, memory and output so far.
+- `lift` keeps apart the memory that pointers may lead to and the slots of the frame that
+  nothing points to. It gets a hint where the former is. Each part becomes an `alloca`, so
+  leaving it is undefined, and undefined behaviour on one side only fails the comparison.
+- Conventions, such as that a `u8` fills its register with zeros, are not assumed. The
+  translation of the machine code is undefined where one is broken.
+- What `lift` does not know, it refuses: other instructions, jumps out of the function,
+  moves of the stack, or registers whose value is not known on every path.
+- Where MIR would fault, `llvm` may do anything. For a program without a fault, which is
+  what the goals are for, the two mean the same.
+
+## How the trusted parts are tested
+
+| Part | Tested against |
+|---|---|
+| axioms, formulas | evaluation with random values |
+| goals, contracts, prover | the interpreter, on random programs: what is proven has to be true in each run |
+| goals, ownership | programs that try to prove something false, in `tests/refused` |
+| ownership | certificates with one claim changed |
+| MIR to LLVM IR | the interpreter, after compiling with clang |
+| encoding | objdump, for every instruction with every register |
+| machine code to LLVM IR | executables with one instruction or hint changed: if the change passes, the output has to stay the same |
+| all of it | the output of examples, in the interpreter and natively |
+
+Tests can miss mistakes. Three known gaps: no part is proven by a machine, there is only one
+kernel, and nothing checks the interpreter itself except for the expected output in the
+tests.
