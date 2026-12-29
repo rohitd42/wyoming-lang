@@ -8,6 +8,8 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+const MAX_COMPUTED: usize = 200;
+
 #[derive(Clone)]
 pub struct State {
     /// Exactly the kernel's list.
@@ -304,10 +306,12 @@ impl State {
             let Op::Fn(id) = t.node().op else { continue };
             let level = self.level.get(&t).copied().unwrap_or(0);
             let recursive = is_recursive(id);
-            if recursive && level >= depth || function(id).body.is_none() || !self.unfolded.insert(t) {
+            // With known arguments this is just a computation.
+            let known = !t.children().is_empty() && t.children().iter().all(|a| a.as_int().is_some()) && self.unfolded.len() < MAX_COMPUTED;
+            if recursive && level >= depth && !known || function(id).body.is_none() || !self.unfolded.insert(t) {
                 continue;
             }
-            changed |= self.take(Step::Unfold(t), level + u32::from(recursive));
+            changed |= self.take(Step::Unfold(t), level + u32::from(recursive && !known));
         }
         changed
     }

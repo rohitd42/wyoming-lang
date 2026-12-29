@@ -17,6 +17,8 @@ wyo: the Wyoming compiler and proof checker
 ";
 
 fn main() -> ExitCode {
+    // Panics become errors, which are shown where they belong.
+    std::panic::set_hook(Box::new(|_| {}));
     match run(std::env::args().skip(1).collect()) {
         Ok(ok) => if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE },
         Err(e) => {

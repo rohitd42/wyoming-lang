@@ -1,0 +1,65 @@
+// Arithmetic without surprises.
+
+spec fn gcd_of(a: int, b: int) -> int decreases { b } {
+    if b <= 0 { a } else { gcd_of(b, a % b) }
+}
+
+#[total]
+pub fn gcd(mut a: u64, mut b: u64) -> u64
+    ensures { result == gcd_of(a, b) }
+{
+    while b != 0
+        invariant { gcd_of(a, b) == gcd_of(a.old, b.old) }
+        decreases { b }
+    {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+// Halfway between two numbers, without the overflow of `(a + b) / 2`.
+#[total]
+pub fn middle(a: u32, b: u32) -> u32
+    requires { a <= b }
+    ensures { result == (a + b) / 2 }
+{
+    a + (b - a) / 2
+}
+
+#[total]
+pub fn saturating_mul(a: u64, b: u64) -> u64
+    ensures {
+        a * b <= 18446744073709551615 ==> result == a * b,
+        a * b > 18446744073709551615 ==> result == 18446744073709551615,
+    }
+{
+    if a == 0 {
+        return 0;
+    }
+    if b > 18446744073709551615 / a {
+        18446744073709551615
+    } else {
+        a * b
+    }
+}
+
+spec fn pow(b: int, n: int) -> int decreases { n } {
+    if n <= 0 { 1 } else { b * pow(b, n - 1) }
+}
+
+#[total]
+pub fn power(b: u8, n: u8) -> u64
+    requires { n <= 8 }
+    ensures { result == pow(b, n) }
+{
+    let mut out = 1u64;
+    for i in 0..n
+        invariant { out == pow(b, i), i <= 8, out <= pow(255, i) }
+    {
+        proof { assert { pow(255, 8) == 17878103347812890625 } }
+        out = out * (b as u64);
+    }
+    out
+}

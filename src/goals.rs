@@ -7,7 +7,7 @@
 //! gives its lender the final value at once, as a value not known yet; when the borrow
 //! is last used, that value turns out to be the current one.
 
-mod arithmetic;
+pub mod arithmetic;
 mod calls;
 mod loops;
 mod promises;

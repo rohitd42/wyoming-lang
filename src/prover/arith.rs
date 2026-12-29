@@ -61,7 +61,25 @@ pub enum Answer {
 
 const MAX_PIVOTS: usize = 400;
 
+/// Like `solve_exactly`, but when the numbers get too big it tries again without the
+/// rows that have big factors.
 pub fn solve(rows: &[Row], variables: usize) -> Answer {
+    let mut answer = solve_exactly(rows, variables);
+    for limit in [1 << 40, 1 << 10] {
+        if !matches!(answer, Answer::GaveUp) {
+            break;
+        }
+        let kept: Vec<usize> = (0..rows.len()).filter(|i| rows[*i].sum.iter().all(|(_, c)| c.abs() <= limit)).collect();
+        let some: Vec<Row> = kept.iter().map(|i| rows[*i].clone()).collect();
+        answer = match solve_exactly(&some, variables) {
+            Answer::Contradiction(factors) => Answer::Contradiction(factors.into_iter().map(|(i, f)| (kept[i], f)).collect()),
+            other => other,
+        };
+    }
+    answer
+}
+
+fn solve_exactly(rows: &[Row], variables: usize) -> Answer {
     Simplex::new(rows, variables).run().unwrap_or(Answer::GaveUp)
 }
 

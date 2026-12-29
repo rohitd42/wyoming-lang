@@ -4,6 +4,7 @@ use crate::lower::{Module, lower};
 use crate::spec::{Obligation, Specs};
 use crate::syntax::{Error, Res, parser::parse};
 use crate::{borrow, goals, logic, prover};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -86,7 +87,10 @@ pub fn check(text: &str, options: Options) -> Res<Report> {
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
             let Some(o) = goals.get(i) else { return Ok(()) };
-            let result = prover::prove(&o.goal, options.limit);
+            // Numbers beyond 128 bits end a search, but not the others.
+            let search = || prover::prove(&o.goal, options.limit);
+            let nothing = |_| Err(prover::Failure { facts: vec![], out_of_time: false });
+            let result = catch_unwind(AssertUnwindSafe(search)).unwrap_or_else(nothing);
             let Ok(r) = &mut *report.lock().unwrap() else { return Ok(()) };
             match result {
                 Ok(_) => r.proven += 1,
