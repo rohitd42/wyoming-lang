@@ -24,8 +24,9 @@ pub enum Step {
     Linear(Vec<(usize, i128)>),
     /// A fact with one term replaced by another. The second fact says they are equal.
     Replace { fact: usize, by: usize, what: Term },
-    /// Equations that follow from the known ones by replacing equals.
-    Equal(Vec<(Term, Term)>),
+    /// Equations that follow from the facts at these places by replacing equals. Where
+    /// the left side is a fact, the right side is one too, and is added instead.
+    Equal(Vec<usize>, Vec<(Term, Term)>),
     /// A `forall` for one value.
     Instance(usize, Term),
     /// A new variable for which a `forall` that does not hold fails.
@@ -78,7 +79,12 @@ pub fn check(goal: &Goal, proof: &Proof) -> Res<Theorem> {
     Ok(Theorem(goal.clone()))
 }
 
-/// The proof that some facts contradict each other.
+/// Whether a proof shows that these facts contradict each other. For the search, which
+/// has no need of a theorem.
+pub fn check_from(facts: &[Term], proof: &Proof) -> Res<()> {
+    refute(&mut facts.to_vec(), proof)
+}
+
 fn refute(facts: &mut Vec<Term>, proof: &Proof) -> Res<()> {
     let before = facts.len();
     for step in &proof.steps {
@@ -132,14 +138,15 @@ pub fn apply_step(facts: &[Term], step: &Step) -> Res<Vec<Term>> {
             let (_, with) = closure::equations(fact(*by)?).into_iter().find(|(a, _)| a == what).ok_or("not an equation for this term")?;
             vec![replace(fact(*i)?, &mut |t, _| (t == *what).then_some(with))]
         }
-        Step::Equal(pairs) => {
-            let mut c = Closure::new(facts, pairs.iter().flat_map(|(a, b)| [*a, *b]));
+        Step::Equal(used, pairs) => {
+            let used = used.iter().map(|i| fact(*i)).collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut c = Closure::new(&used, pairs.iter().flat_map(|(a, b)| [*a, *b]));
             for (a, b) in pairs {
                 if a.sort() != b.sort() || !is_closed(*a) || !is_closed(*b) || !c.equal(*a, *b) {
                     return Err(format!("{a} and {b} are not known to be equal"));
                 }
             }
-            pairs.iter().map(|(a, b)| eq(*a, *b)).collect()
+            pairs.iter().map(|(a, b)| if facts.contains(a) { *b } else { eq(*a, *b) }).collect()
         }
         Step::Instance(i, value) => {
             let f = fact(*i)?;

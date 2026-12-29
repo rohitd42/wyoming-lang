@@ -70,6 +70,8 @@ fn sequences() {
     yes(&[not(eq(i, j))], eq(get(update(s, i, x), j), get(s, j)));
     yes(&[eq(t, update(s, i, x)), lt(j, i)], eq(get(t, j), get(s, j)));
     yes(&[le(zero, i), le(i, len(s))], eq(append(take(s, i), drop(s, i)), s));
+    yes(&[eq(len(s), zero)], eq(append(s, t), t));
+    yes(&[not(eq(len(s), zero))], eq(drop(append(s, t), int(1)), append(drop(s, int(1)), t)));
     yes(&[le(zero, i), lt(i, j)], eq(take(update(s, j, x), i), take(s, i)));
     let k = var("k", Sort::Int);
     let small = |s, n| forall(k, implies(and(le(zero, k), lt(k, n)), le(get(s, k), int(5))));

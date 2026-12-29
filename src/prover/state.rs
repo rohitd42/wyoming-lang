@@ -22,6 +22,8 @@ pub struct State {
     /// How many unfoldings and instances led to a term.
     pub level: HashMap<Term, u32>,
     pub closure: Option<Rc<Closure>>,
+    /// A step did not work, so there is no use in going on.
+    pub broken: bool,
     /// Values for sums that fit all inequalities.
     pub model: HashMap<Monomial, Fraction>,
 }
@@ -58,6 +60,7 @@ impl State {
             instances: HashSet::new(),
             level: HashMap::new(),
             closure: None,
+            broken: false,
             model: HashMap::new(),
         };
         for f in s.facts.clone() {
@@ -88,7 +91,7 @@ impl State {
         let level = self.depth_of(from);
         self.set_level(to, level);
     }
-    fn depth_of(&self, t: Term) -> u32 {
+    pub fn depth_of(&self, t: Term) -> u32 {
         let own = if matches!(t.node().op, Op::Fn(_) | Op::Get) { self.level.get(&t).copied().unwrap_or(0) } else { 0 };
         t.children().into_iter().map(|c| self.depth_of(c)).fold(own, u32::max)
     }
@@ -103,7 +106,11 @@ impl State {
 
     /// Takes a step and says whether it added anything.
     pub fn take(&mut self, step: Step, level: u32) -> bool {
-        let new = apply_step(&self.facts, &step).unwrap_or_else(|e| panic!("step {step:?}: {e}"));
+        // Such as an equality reasoning that got too big for the kernel.
+        let Ok(new) = apply_step(&self.facts, &step) else {
+            self.broken = true;
+            return false;
+        };
         self.steps.push(step);
         let before = self.known.len();
         new.into_iter().for_each(|f| self.push(f, level));
@@ -121,7 +128,10 @@ impl State {
     /// Adds what follows without cases. True if that is a contradiction.
     pub fn settle(&mut self, depth: u32) -> bool {
         loop {
-            while self.simplify() {}
+            while self.simplify() && !self.broken {}
+            if self.broken {
+                return false;
+            }
             if self.is_closed() {
                 return true;
             }
@@ -305,9 +315,10 @@ impl State {
     /// Uses equations between parts of terms.
     fn use_closure(&mut self) -> bool {
         let facts: Vec<Term> = self.live.iter().map(|i| self.facts[*i]).collect();
+        let used = self.live.clone();
         let closure = Closure::new(&facts, []);
         if let Some(pair) = closure.absurd {
-            self.take(Step::Equal(vec![pair]), 0);
+            self.take(Step::Equal(used, vec![pair]), 0);
             return true;
         }
         let mut changed = false;
@@ -318,7 +329,7 @@ impl State {
             if let Some(&d) = certain {
                 self.live.retain(|p| p != i);
                 self.inherit_level(f, d);
-                self.take(Step::Equal(vec![(d, boolean(true))]), 0);
+                self.take(Step::Equal(used.clone(), vec![(d, boolean(true))]), 0);
                 changed = true;
                 continue;
             }
@@ -329,16 +340,12 @@ impl State {
                 _ => g == boolean(false),
             };
             if better {
-                let place = self.facts.len();
                 self.live.retain(|p| p != i);
                 self.inherit_level(f, g);
-                self.take(Step::Equal(vec![(f, g)]), 0);
+                self.take(Step::Equal(used.clone(), vec![(f, g)]), 0);
                 if g == boolean(false) {
-                    self.take(Step::Reduce(*i), 0);
                     return true;
                 }
-                self.live.retain(|p| *p != place);
-                self.take(Step::Reduce(place), 0);
                 changed = true;
             }
         }
@@ -360,7 +367,10 @@ impl State {
             }
         }
         self.closure = Some(Rc::new(closure));
-        !pairs.is_empty() && self.take(Step::Equal(pairs), 0)
+        for (x, r) in &pairs {
+            self.inherit_level(*x, *r);
+        }
+        !pairs.is_empty() && self.take(Step::Equal(used, pairs), 0)
     }
 
     /// The linear facts as rows, with their places and what the columns stand for.

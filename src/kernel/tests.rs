@@ -80,8 +80,12 @@ fn accepts_only_sound_steps() {
     assert!(check(&goal, &closed_by(vec![Step::Witness(1, x), Step::Reduce(0)])).is_err());
 
     let goal = Goal { facts: vec![eq(x, y)], claim: eq(get(s, x), get(s, y)) };
-    let equal = Step::Equal(vec![(get(s, x), get(s, y))]);
+    let equal = Step::Equal(vec![0], vec![(get(s, x), get(s, y))]);
     assert!(check(&goal, &closed_by(vec![equal.clone(), Step::Reduce(1)])).is_ok());
+    // What a fact is equal to is a fact.
+    let falsehood = Step::Equal(vec![0], vec![(not(goal.claim), boolean(false))]);
+    assert!(check(&goal, &closed_by(vec![falsehood.clone()])).is_ok());
+    assert!(check(&Goal { facts: vec![le(x, y)], ..goal }, &closed_by(vec![falsehood])).is_err());
     let goal = Goal { facts: vec![], claim: eq(get(s, x), get(s, y)) };
     assert!(check(&goal, &closed_by(vec![equal])).is_err());
 }

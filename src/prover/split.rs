@@ -16,12 +16,14 @@ pub enum Next {
 
 impl State {
     pub fn next_case(&mut self) -> Next {
-        let mut best: Option<(usize, Term)> = None;
+        // Close to the goal first, then those with few alternatives.
+        let mut best: Option<((u32, usize), Term)> = None;
         for i in self.live.clone() {
             let n = self.facts[i].node();
             if n.op != Op::Or {
                 continue;
             }
+            let level = self.depth_of(self.facts[i]);
             let (mut open, mut refuted) = (vec![], None);
             let mut settled = false;
             for &d in &n.args {
@@ -30,7 +32,7 @@ impl State {
                     None if self.is_implied(d) => settled = true,
                     None => open.push(d),
                 }
-                if settled || open.len() > 1 && best.is_some_and(|(n, _)| n <= open.len()) {
+                if settled || open.len() > 1 && best.is_some_and(|(n, _)| n <= (level, open.len())) {
                     break;
                 }
             }
@@ -40,8 +42,8 @@ impl State {
             if let (Some((d, proof)), true) = (refuted, open.len() <= 1) {
                 return Next::Refuted(d, proof);
             }
-            if best.is_none_or(|(n, _)| open.len() < n) {
-                best = Some((open.len(), open[0]));
+            if best.is_none_or(|(n, _)| (level, open.len()) < n) {
+                best = Some(((level, open.len()), open[0]));
             }
         }
         match best {
@@ -57,10 +59,9 @@ impl State {
         let (mut steps, literals, first) = if n.op == Op::And { (vec![Step::Split(place)], n.args.clone(), place + 1) } else { (vec![], vec![d], place) };
         let closure = self.closure.as_ref()?;
         let falsehood = boolean(false);
-        for (i, &l) in literals.iter().enumerate() {
+        for &l in &literals {
             if !matches!(l.node().op, Op::Or | Op::Forall(..)) && rebuild(l, &mut |x| closure.find(x)) == falsehood {
-                steps.push(Step::Equal(vec![(l, falsehood)]));
-                steps.push(Step::Reduce(first + i));
+                steps.push(Step::Equal(self.live.clone(), vec![(l, falsehood)]));
                 return Some(Proof { steps, end: End::Contradiction });
             }
         }

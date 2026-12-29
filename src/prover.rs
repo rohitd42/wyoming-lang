@@ -11,7 +11,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use crate::kernel::{End, Goal, Proof, Step, Theorem, check};
+use crate::kernel::{End, Goal, Proof, Step, Theorem, check, check_from};
 use crate::logic::*;
 use split::Next;
 use state::State;
@@ -36,6 +36,11 @@ pub struct Search {
 
 /// Finds a proof and has it checked.
 pub fn prove(goal: &Goal, limit: Duration) -> Result<Theorem, Failure> {
+    // A proof the kernel rejects is a mistake in this module, and no proof.
+    find(goal, limit).map(|p| check(goal, &p).unwrap_or_else(|e| panic!("the kernel rejected a proof of {}: {e}", goal.claim)))
+}
+
+pub fn find(goal: &Goal, limit: Duration) -> Result<Proof, Failure> {
     let start = Instant::now();
     let mut stuck = None;
     for (i, depth) in DEPTHS.into_iter().enumerate() {
@@ -44,8 +49,7 @@ pub fn prove(goal: &Goal, limit: Duration) -> Result<Theorem, Failure> {
         let mut search = Search { depth, deadline, stuck: None };
         let facts = goal.facts.iter().copied().chain([not(goal.claim)]).collect();
         if let Some(proof) = search.refute(State::new(facts), 0) {
-            // A proof the kernel rejects is a mistake in this module, and no proof.
-            return check(goal, &proof).map_err(|e| panic!("the kernel rejected a proof of {}: {e}", goal.claim));
+            return Ok(proof);
         }
         stuck = search.stuck.or(stuck);
     }
@@ -60,17 +64,21 @@ impl Search {
             if Instant::now() >= self.deadline || nesting > MAX_NESTING {
                 return None;
             }
-            if s.settle(self.depth) {
-                let mut proof = Proof { steps: s.steps, end: End::Contradiction };
-                for (steps, c, yes) in cases.into_iter().rev() {
-                    proof = Proof { steps, end: End::Cases(c, Box::new(yes), Box::new(proof)) };
-                }
-                return Some(proof);
+            let done = s.settle(self.depth);
+            if s.broken {
+                return None;
+            }
+            if done {
+                return Some(join(cases, Proof { steps: s.steps, end: End::Contradiction }));
             }
             let (c, yes) = match s.next_case() {
                 Next::Refuted(c, proof) => (c, proof),
                 Next::Try(c) => {
                     let proof = self.refute(s.with(c), nesting + 1)?;
+                    if let Some(proof) = without_assumption(&s.facts, &proof) {
+                        let steps = [std::mem::take(&mut s.steps), proof.steps].concat();
+                        return Some(join(cases, Proof { steps, end: proof.end }));
+                    }
                     (c, proof)
                 }
                 Next::Changed => continue,
@@ -83,4 +91,19 @@ impl Search {
             s.assume(not(c));
         }
     }
+}
+
+/// Puts case distinctions around the proof of the last case.
+fn join(cases: Vec<(Vec<Step>, Term, Proof)>, last: Proof) -> Proof {
+    cases.into_iter().rev().fold(last, |no, (steps, c, yes)| Proof { steps, end: End::Cases(c, Box::new(yes), Box::new(no)) })
+}
+
+/// The proof of one case, if it works as well without what was assumed for it. Then
+/// there is no need for the other case.
+fn without_assumption(facts: &[Term], proof: &Proof) -> Option<Proof> {
+    // Something trivial takes the place of the assumption.
+    let trivial = Step::Equal(vec![], vec![(int(0), int(0))]);
+    let steps = [vec![trivial], proof.steps.clone()].concat();
+    let proof = Proof { steps, end: proof.end.clone() };
+    check_from(facts, &proof).is_ok().then_some(proof)
 }
