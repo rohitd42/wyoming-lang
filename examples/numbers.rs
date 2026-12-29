@@ -1,5 +1,5 @@
 #[no_mangle]
-pub fn gcd(a: u64, b: u64) -> u64 {
+pub fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
 
