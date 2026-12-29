@@ -1,0 +1,4 @@
+# Lets proof-compiler compare .wyo files with other languages.
+[language.wyoming]
+extensions = ["wyo"]
+ir = ["wyo", "llvm", "{input}", "-o", "{output}"]
