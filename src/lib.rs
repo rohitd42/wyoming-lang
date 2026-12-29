@@ -1,7 +1,9 @@
 //! The Wyoming compiler and proof checker.
 
 pub mod borrow;
+pub mod codegen;
 pub mod driver;
+pub mod elf;
 pub mod goals;
 pub mod interp;
 pub mod layout;
@@ -15,3 +17,4 @@ pub mod prover;
 pub mod spec;
 pub mod ssa;
 pub mod syntax;
+pub mod x64;
