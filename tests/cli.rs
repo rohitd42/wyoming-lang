@@ -71,6 +71,22 @@ fn upper() {
     assert_eq!((out.status.code(), out.stdout.len()), (Some(74), 0));
 }
 #[test]
+fn list() {
+    example("list", "4 3 2 1 0 \n0 1 2 3 4 \n");
+}
+#[test]
+fn tac() {
+    let exe = dir("examples").join("tac");
+    let (code, text) = wyo(&["build", "examples/tac.wyo", "-o", exe.to_str().unwrap()]);
+    assert_eq!(code, 0, "{text}");
+    // Up to some megabytes, which takes large blocks.
+    for lines in [0, 1, 3, 1000, 200_000] {
+        let all: Vec<String> = (0..lines).map(|i| format!("{}\n", i * 37 % 1001)).collect();
+        let expected: String = all.iter().rev().cloned().collect();
+        assert_eq!(with_input(&mut Command::new(&exe), all.concat().as_bytes()), (Some(0), expected.into_bytes()));
+    }
+}
+#[test]
 fn sort() {
     example("sort", "11234569\n");
 }

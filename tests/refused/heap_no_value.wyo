@@ -1,0 +1,4 @@
+// refused: no value that is finite
+struct Never { inner: Box<Never> }
+lemma anything(n: Never) ensures { 1 == 2 } decreases { height(n) } { anything(n.inner); }
+fn main() {}

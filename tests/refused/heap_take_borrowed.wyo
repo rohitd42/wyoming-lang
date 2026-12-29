@@ -1,0 +1,4 @@
+// refused: cannot be moved out of here
+struct S { b: Box<u8> }
+fn take(s: &Box<S>) -> S { *s }
+fn main() {}

@@ -1,0 +1,4 @@
+// refused: what the lemma ensures
+struct Pair { a: Vec<u8>, b: Vec<u8> }
+lemma smaller(p: Pair) ensures { height(p.a) < height(p.b) } { }
+fn main() {}

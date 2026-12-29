@@ -1,0 +1,2 @@
+// refused: 'c' borrows it
+fn main() { let b = Box::new(5u32); let c = &b; drop(b); let x = **c; }

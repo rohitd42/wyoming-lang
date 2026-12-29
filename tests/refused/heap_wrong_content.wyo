@@ -1,0 +1,3 @@
+// refused: what the function ensures
+fn two() -> Vec<u8> ensures { result == [1u8, 3u8] } { let mut v: Vec<u8> = Vec::new(); v.push(1); v.push(2); v }
+fn main() { let v = two(); drop(v); }

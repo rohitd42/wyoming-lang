@@ -1,0 +1,2 @@
+// refused: references cannot be kept on the heap
+fn main() { let x = 1u8; let mut v: Vec<&u8> = Vec::new(); v.push(&x); drop(v); }

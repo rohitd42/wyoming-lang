@@ -1,0 +1,4 @@
+// refused: invariant
+struct Even { n: u32 } invariant { self.n % 2 == 0 }
+fn f(e: &mut Even) -> u32 { replace(&mut e.n, 3) }
+fn main() {}

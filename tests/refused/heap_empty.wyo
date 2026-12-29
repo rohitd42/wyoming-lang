@@ -1,0 +1,4 @@
+// refused: that this is not empty
+#[never_panics]
+fn last(v: &mut Vec<u8>) -> u8 { v.remove_last() }
+fn main() { let mut v: Vec<u8> = Vec::new(); v.push(1); let x = last(&mut v); drop(v); }

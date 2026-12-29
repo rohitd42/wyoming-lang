@@ -1,0 +1,4 @@
+// refused: cannot show that 'odd' ends
+enum List { Empty, More(Box<List>) }
+spec fn odd(l: List) -> bool decreases { height(l) } { match l { Empty => false, More(n) => !odd(l) } }
+fn main() {}
