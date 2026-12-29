@@ -17,8 +17,9 @@ use split::Next;
 use state::State;
 use std::time::{Duration, Instant};
 
-/// How often definitions are unfolded, one attempt after the other.
-const DEPTHS: [u32; 4] = [0, 1, 2, 4];
+/// How often recursive definitions are unfolded, one attempt after the other. Often
+/// the lemmas are enough, and unfolding would only get in the way.
+const DEPTHS: [u32; 5] = [0, 1, 2, 3, 5];
 const MAX_NESTING: u32 = 40;
 
 pub struct Failure {

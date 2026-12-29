@@ -304,7 +304,7 @@ impl State {
             let Op::Fn(id) = t.node().op else { continue };
             let level = self.level.get(&t).copied().unwrap_or(0);
             let recursive = is_recursive(id);
-            if recursive && level > depth || function(id).body.is_none() || !self.unfolded.insert(t) {
+            if recursive && level >= depth || function(id).body.is_none() || !self.unfolded.insert(t) {
                 continue;
             }
             changed |= self.take(Step::Unfold(t), level + u32::from(recursive));
@@ -327,10 +327,11 @@ impl State {
             // An alternative that holds, maybe because all others do not, says it all.
             let certain = n.args.iter().find(|d| n.op == Op::Or && closure.find(**d) == boolean(true));
             if let Some(&d) = certain {
-                self.live.retain(|p| p != i);
                 self.inherit_level(f, d);
-                self.take(Step::Equal(used.clone(), vec![(d, boolean(true))]), 0);
-                changed = true;
+                if self.equal(&used, vec![(d, boolean(true))]) {
+                    self.live.retain(|p| p != i);
+                    changed = true;
+                }
                 continue;
             }
             // The simplest form of the parts, as the fact itself equals `true`.
@@ -340,12 +341,14 @@ impl State {
                 _ => g == boolean(false),
             };
             if better {
-                self.live.retain(|p| p != i);
                 self.inherit_level(f, g);
-                self.take(Step::Equal(used.clone(), vec![(f, g)]), 0);
+                if !self.equal(&used, vec![(f, g)]) {
+                    continue;
+                }
                 if g == boolean(false) {
                     return true;
                 }
+                self.live.retain(|p| p != i);
                 changed = true;
             }
         }
@@ -370,7 +373,18 @@ impl State {
         for (x, r) in &pairs {
             self.inherit_level(*x, *r);
         }
-        !pairs.is_empty() && self.take(Step::Equal(used, pairs), 0)
+        !pairs.is_empty() && self.equal(&used, pairs)
+    }
+
+    /// Whether the kernel could follow. If not, the reasoning was too big for it, and the
+    /// search goes on without.
+    fn equal(&mut self, used: &[usize], pairs: Vec<(Term, Term)>) -> bool {
+        let step = Step::Equal(used.to_vec(), pairs);
+        if apply_step(&self.facts, &step).is_err() {
+            return false;
+        }
+        self.take(step, 0);
+        true
     }
 
     /// The linear facts as rows, with their places and what the columns stand for.
