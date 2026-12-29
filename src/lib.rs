@@ -15,6 +15,7 @@ pub mod mir;
 pub mod random;
 pub mod kernel;
 pub mod prover;
+pub mod same;
 pub mod spec;
 pub mod ssa;
 pub mod syntax;
