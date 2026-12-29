@@ -2,3 +2,4 @@
 
 pub mod logic;
 pub mod random;
+pub mod kernel;
