@@ -5,7 +5,7 @@ use std::process::Command;
 /// Every instruction with every register, and various numbers.
 fn all() -> Vec<Inst> {
     let mut r = Random::new(1);
-    let mut out = vec![Inst::Return, Inst::CopyBytes, Inst::FillBytes, Inst::Syscall, Inst::Trap, Inst::Sign { wide: false }, Inst::Sign { wide: true }];
+    let mut out = vec![Inst::Return, Inst::CopyBytes, Inst::Fill(1), Inst::Fill(2), Inst::Fill(4), Inst::Fill(8), Inst::Syscall, Inst::Trap, Inst::Sign { wide: false }, Inst::Sign { wide: true }];
     for n in 0..16 {
         let a = Reg(n);
         for m in 0..16 {

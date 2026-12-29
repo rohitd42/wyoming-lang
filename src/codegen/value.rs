@@ -115,9 +115,12 @@ impl Generator<'_> {
         (Source::Region(self.region(size)), false)
     }
     pub(super) fn fill(&mut self, to: Source, size: u64) {
+        self.repeated(to, 1, size);
+    }
+    fn repeated(&mut self, to: Source, one: u64, count: u64) {
         self.bring(RDI, to);
-        self.put(Inst::Set(RCX, size));
-        self.put(Inst::FillBytes);
+        self.put(Inst::Set(RCX, count));
+        self.put(Inst::Fill(one as u8));
     }
     /// Copies a finished value to its place.
     fn built(&mut self, place: &Place, from: Source, size: u64) {
@@ -196,23 +199,19 @@ impl Generator<'_> {
         }
         if one == 1 && !bulky || matches!(x, Operand::Int(0, _) | Operand::Bool(false)) {
             self.fill(to, size);
+        } else if !bulky {
+            self.repeated(to, one, size / one);
         } else {
-            if bulky {
-                self.bulk(RDX, x);
-            }
+            self.bulk(RDX, x);
             self.bring(BASE, to);
             self.put(Inst::Set(COUNT, 0));
             let again = self.label();
             self.out.items.push(Item::Label(again));
             self.put(Inst::Move(RDI, BASE));
             self.put(Inst::Binary(Alu::Add, RDI, COUNT));
-            if bulky {
-                self.put(Inst::Move(RSI, RDX));
-                self.put(Inst::Set(RCX, one));
-                self.put(Inst::CopyBytes);
-            } else {
-                self.put(Inst::Store { to: Mem { base: RDI, plus: 0 }, from: RAX, size: one as u8 });
-            }
+            self.put(Inst::Move(RSI, RDX));
+            self.put(Inst::Set(RCX, one));
+            self.put(Inst::CopyBytes);
             self.put(Inst::With(Alu::Add, COUNT, one as i32));
             self.put(Inst::With(Alu::Compare, COUNT, size as i32));
             self.out.items.push(Item::Branch(Cond::NotEqual, again));

@@ -7,6 +7,8 @@
 pub mod tests;
 
 use crate::codegen::{Code, Item, Region, Target};
+use crate::lift::Cut;
+use crate::mir::Local;
 use crate::x64::{Alu, Cond, Inst, RAX, RDI, RDX, RSI, Reg};
 use std::collections::HashMap;
 
@@ -29,10 +31,12 @@ pub struct Executable {
     /// For each function, where its constants are and their lengths.
     pub constants: Vec<Vec<(u64, u64)>>,
     pub regions: Vec<Vec<Region>>,
+    pub owners: Vec<Vec<(Local, usize)>>,
+    pub cuts: Vec<Vec<Cut>>,
 }
 
 /// Turns labels into distances. `find` gives the address of what is outside.
-fn assemble(items: &[Item], start: u64, find: &dyn Fn(&Item) -> u64) -> Vec<u8> {
+fn assemble(items: &[Item], start: u64, find: &dyn Fn(&Item) -> u64) -> (Vec<u8>, HashMap<usize, u64>) {
     let inst = |i: &Item, by: i32| match *i {
         Item::Inst(i) => Some(i),
         Item::Label(_) => None,
@@ -61,7 +65,7 @@ fn assemble(items: &[Item], start: u64, find: &dyn Fn(&Item) -> u64) -> Vec<u8> 
         let by = i32::try_from(to as i64 - end as i64).expect("the executable is too large");
         out.extend(inst(i, by).map(|i| i.encode()).unwrap_or_default());
     }
-    out
+    (out, labels)
 }
 
 /// Calls `main` and ends the process.
@@ -98,7 +102,7 @@ fn print() -> Vec<Item> {
 }
 
 pub fn executable(codes: &[Code], main: usize) -> Executable {
-    let length = |items: &[Item]| assemble(items, 0, &|_| 0).len() as u64;
+    let length = |items: &[Item]| assemble(items, 0, &|_| 0).0.len() as u64;
     let runtime = [start(main), panic(), print()];
     let mut starts = vec![];
     let mut at = BASE + PAGE;
@@ -126,6 +130,7 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
 
     let (panic, print, functions) = (starts[1], starts[2], &starts[3..]);
     let mut text = vec![];
+    let mut cuts = vec![];
     for (k, items) in runtime.iter().chain(codes.iter().map(|c| &c.items)).enumerate() {
         let find = |i: &Item| match i {
             Item::Call(Target::Function(f)) => functions[*f],
@@ -134,7 +139,11 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
             Item::Constant(_, n) => if k < 3 { data } else { constants[k - 3][*n].0 },
             _ => unreachable!(),
         };
-        text.extend(assemble(items, starts[k], &find));
+        let (bytes, labels) = assemble(items, starts[k], &find);
+        text.extend(bytes);
+        if k >= 3 {
+            cuts.push(codes[k - 3].cuts.iter().map(|c| Cut { address: labels[&c.block], ..c.clone() }).collect());
+        }
     }
 
     let mut file = header(starts[0], text.len() as u64, data, bytes.len() as u64);
@@ -143,7 +152,7 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
     file.resize((data - BASE) as usize, 0);
     file.extend(&bytes);
     let ends = functions[1..].iter().copied().chain([text_end]);
-    Executable { file, functions: functions.iter().copied().zip(ends).collect(), print, panic, constants, regions: codes.iter().map(|c| c.regions.clone()).collect() }
+    Executable { file, functions: functions.iter().copied().zip(ends).collect(), print, panic, constants, regions: codes.iter().map(|c| c.regions.clone()).collect(), owners: codes.iter().map(|c| c.owners.clone()).collect(), cuts }
 }
 
 fn header(entry: u64, text: u64, data: u64, size: u64) -> Vec<u8> {

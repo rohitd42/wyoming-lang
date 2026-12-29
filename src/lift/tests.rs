@@ -17,8 +17,9 @@ fn lift_all(items: Vec<Item>, regions: &[Region]) -> Lift<String> {
     let m = module(SOURCE).unwrap();
     let id = |name: &str| m.program.functions.iter().position(|f| f.name == name).unwrap();
     let mut codes: Vec<Code> = (0..m.program.functions.len()).map(|i| codegen::function(&m.program, i).unwrap()).collect();
-    codes[id("f")] = Code { items, constants: vec![], regions: regions.to_vec() };
-    function(&m.program, &executable(&codes, id("main")), id("f"), Names::Numbered).map(|t| t.0)
+    codes[id("f")] = Code { items, regions: regions.to_vec(), ..Code::default() };
+    let f = &m.program.functions[id("f")];
+    piece(&m.program, &executable(&codes, id("main")), id("f"), &Pieces::new(&m.program, f, BTreeSet::new()), None)
 }
 fn insts(i: &[Inst]) -> Vec<Item> {
     i.iter().copied().map(Item::Inst).collect()

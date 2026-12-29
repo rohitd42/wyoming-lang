@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::llvm;
-use crate::x64::{Cond, Mem, RAX, RCX, RDI, RDX, RESULTS, RSI, Shift};
+use crate::x64::{Cond, Mem, PRESERVED, RAX, RCX, RDI, RDX, RESULTS, RSI, Shift};
 
 impl Lifter<'_> {
     fn var(&mut self, c: Cell, k: Kind) -> usize {
@@ -10,8 +10,11 @@ impl Lifter<'_> {
         *self.vars.entry((c, k)).or_insert_with(|| w.var(if k == Kind::Pointer { "ptr" } else { "i64" }))
     }
     fn set(&mut self, c: Cell, k: Kind, v: Value) {
-        let x = self.var(c, k);
-        self.w.set(x, v);
+        // What belongs to the caller has no value here. It can only be moved around.
+        if !matches!(k, Kind::Before(_)) {
+            let x = self.var(c, k);
+            self.w.set(x, v);
+        }
         self.now.cells.insert(c, k);
     }
     /// The result of an instruction. The frame stays where it is.
@@ -25,26 +28,35 @@ impl Lifter<'_> {
     /// What a cell holds now. Only until it is set again.
     fn read(&mut self, c: Cell) -> Lift<(Kind, Value)> {
         let Some(k) = self.now.cells.get(&c).copied() else { return Err(format!("nothing is known about {c:?}")) };
+        if matches!(k, Kind::Before(_)) {
+            return Ok((k, Value::Const("nothing".into())));
+        }
         Ok((k, Value::Var(self.var(c, k))))
     }
-    fn number(&mut self, r: Reg) -> Lift<Value> {
-        match self.read(Cell::Register(r))? {
+    fn number_in(&mut self, c: Cell) -> Lift<Value> {
+        match self.read(c)? {
             (Kind::Number, v) => Ok(v),
-            _ => Err(format!("{r} is not a number")),
+            _ => Err(format!("{c:?} is not a number")),
         }
     }
-    fn pointer(&mut self, r: Reg) -> Lift<Value> {
-        match self.read(Cell::Register(r))? {
+    fn pointer_in(&mut self, c: Cell) -> Lift<Value> {
+        match self.read(c)? {
             (Kind::Pointer, v) => Ok(v),
-            _ => Err(format!("{r} is not a pointer")),
+            _ => Err(format!("{c:?} is not a pointer")),
         }
+    }
+    fn number(&mut self, r: Reg) -> Lift<Value> {
+        self.number_in(Cell::Register(r))
+    }
+    fn pointer(&mut self, r: Reg) -> Lift<Value> {
+        self.pointer_in(Cell::Register(r))
     }
 
     fn plus(&mut self, p: Value, n: i64) -> Value {
         if n == 0 { p } else { code!(self.w, "getelementptr i8, ptr ", p, format!(", i64 {n}")) }
     }
     /// The address of memory, or the slot that it is.
-    fn place(&mut self, m: Mem) -> Lift<Result<Value, i32>> {
+    pub(super) fn place(&mut self, m: Mem) -> Lift<Result<Value, i32>> {
         if m.base == RSP {
             return Err("memory below the frame".into());
         }
@@ -80,24 +92,24 @@ impl Lifter<'_> {
 
     /// A word that arrives in a register. All 64 bits are set: whoever hands it over
     /// takes care of that.
-    pub(super) fn receive(&mut self, r: Reg, word: Word, v: Value) {
+    pub(super) fn receive(&mut self, c: Cell, word: Word, v: Value) {
         let (kind, v) = match word {
             Word::Address => (Kind::Pointer, v),
             Word::Length => (Kind::Number, v),
             Word::Bool => (Kind::Number, self.extended(v, 1, false)),
             Word::Int(t) => (Kind::Number, self.extended(v, t.bits, t.signed)),
         };
-        self.set(Cell::Register(r), kind, v);
+        self.set(c, kind, v);
     }
     /// The other direction, which makes sure that all bits are set.
-    fn hand_over(&mut self, r: Reg, word: Word) -> Lift<Value> {
+    pub(super) fn hand_over(&mut self, c: Cell, word: Word) -> Lift<Value> {
         let (bits, signed) = match word {
-            Word::Address => return self.pointer(r),
-            Word::Length => return self.number(r),
+            Word::Address => return self.pointer_in(c),
+            Word::Length => return self.number_in(c),
             Word::Bool => (1, false),
             Word::Int(t) => (t.bits, t.signed),
         };
-        let v = self.number(r)?;
+        let v = self.number_in(c)?;
         let low = self.lowest(v.clone(), bits);
         if bits < 64 {
             let all = self.extended(low.clone(), bits, signed);
@@ -108,10 +120,16 @@ impl Lifter<'_> {
     }
 
     pub(super) fn give_back(&mut self) -> Lift<()> {
-        let gives = signature(&self.p.functions[self.id]).1;
+        let f = &self.p.functions[self.id];
+        for r in preserved(f) {
+            if self.now.cells.get(&Cell::Register(r)) != Some(&Kind::Before(r)) {
+                return Err(format!("{r} is not given back as it was"));
+            }
+        }
+        let gives = signature(f).1;
         let mut words = vec![];
         for (w, r) in gives.iter().zip(RESULTS) {
-            words.push(self.hand_over(r, *w)?);
+            words.push(self.hand_over(Cell::Register(r), *w)?);
         }
         let ty = llvm::result_type(&gives);
         let v = match words.as_slice() {
@@ -130,39 +148,45 @@ impl Lifter<'_> {
         if to == self.e.print {
             let (from, n) = (self.pointer(RDI)?, self.number(RSI)?);
             llvm::print(&mut self.w, from, n);
-            self.forget();
+            self.forget(&PRESERVED);
             return Ok(());
         }
         let id = self.e.functions.iter().position(|f| f.0 == to).ok_or("a call to something that is no function")?;
-        let (takes, gives) = signature(&self.p.functions[id]);
-        let mut parts = vec![format!("call {} @{}(", llvm::result_type(&gives), self.names.of(self.p, id)).into()];
+        let callee = &self.p.functions[id];
+        let (takes, gives) = signature(callee);
+        let kept: Vec<Reg> = preserved(callee).collect();
+        let mut parts = vec![format!("call {} @{}(", llvm::result_type(&gives), Names::Numbered.of(self.p, id)).into()];
         for (i, (w, r)) in takes.iter().zip(ARGUMENTS).enumerate() {
-            let v = self.hand_over(r, *w)?;
+            let v = self.hand_over(Cell::Register(r), *w)?;
             parts.push(format!("{}{} ", if i > 0 { ", " } else { "" }, w.llvm()).into());
             parts.push(v.into());
         }
         parts.push(")".into());
         if gives.is_empty() {
             self.w.effect(parts);
-            self.forget();
+            self.forget(&kept);
             return Ok(());
         }
         let v = self.w.code(parts);
-        self.forget();
+        self.forget(&kept);
         if let [w] = gives.as_slice() {
-            self.receive(RESULTS[0], *w, v);
+            self.receive(Cell::Register(RESULTS[0]), *w, v);
             return Ok(());
         }
         for (k, (w, r)) in gives.iter().zip(RESULTS).enumerate() {
             let part = code!(self.w, "extractvalue { ptr, i64 } ", &v, format!(", {k}"));
-            self.receive(r, *w, part);
+            self.receive(Cell::Register(r), *w, part);
         }
         Ok(())
     }
-    /// A callee may change every register. It cannot change slots, as no pointer leads
-    /// there, and it gives the frame back, which is checked for every function.
-    fn forget(&mut self) {
-        self.now.cells.retain(|c, _| matches!(c, Cell::Slot(_)));
+    /// A callee may change every register but these. It cannot change slots, as no pointer
+    /// leads there. That it gives those registers and the frame back is checked for every
+    /// function.
+    fn forget(&mut self, kept: &[Reg]) {
+        self.now.cells.retain(|c, _| match c {
+            Cell::Slot(_) => true,
+            Cell::Register(r) => kept.contains(r),
+        });
         self.now.flags = None;
     }
 
@@ -353,10 +377,14 @@ impl Lifter<'_> {
                 [RDI, RSI, RCX].iter().for_each(|r| self.lose(*r));
                 Ok(())
             }
-            Inst::FillBytes => {
+            Inst::Fill(size) => {
                 let (to, v, n) = (self.pointer(RDI)?, self.number(RAX)?, self.number(RCX)?);
-                let byte = self.lowest(v, 8);
-                llvm::fill(&mut self.w, &to, &byte, &n);
+                let v = self.lowest(v, u32::from(size) * 8);
+                if size == 1 {
+                    llvm::fill(&mut self.w, &to, &v, &n);
+                } else {
+                    llvm::repeat(&mut self.w, &to, &v, u64::from(size), &n);
+                }
                 [RDI, RCX].iter().for_each(|r| self.lose(*r));
                 Ok(())
             }

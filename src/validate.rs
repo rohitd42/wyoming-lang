@@ -1,17 +1,19 @@
-//! Compares the machine code in an executable with the program it came from, one
-//! function at a time.
+//! Compares the machine code in an executable with the program it came from, one piece
+//! of a function at a time (see `pieces`).
 //!
-//! Each function is compared while nothing is known about those it calls, except that a
+//! Each piece is compared while nothing is known about those it calls, except that a
 //! call with the same arguments, memory and output so far does the same on both sides.
-//! That this holds for all functions follows by induction on the length of a run.
+//! That this holds for all pieces follows by induction on the length of a run.
 
 #[cfg(test)]
 mod tests;
 
 use crate::elf::Executable;
 use crate::lift;
-use crate::llvm::{self, ALONE, Names, constant, declarations};
+use crate::llvm::{self, ALONE, LARGE_COPY, LARGE_FILL, Names, constant};
 use crate::mir::Program;
+use crate::pieces::{self, Pieces};
+use crate::same::same;
 use proof_compiler::equiv::{Options, Report, Side, Verdict};
 use proof_compiler::ir::Module;
 use proof_compiler::parser::parse_module;
@@ -28,13 +30,20 @@ pub struct Doubt {
     pub why: String,
 }
 
-/// Both translations of a function: from MIR, and from the executable.
-pub fn both(p: &Program, e: &Executable, id: usize) -> Result<[String; 2], String> {
-    let (meant, constants) = llvm::function(p, id, Names::Alone);
-    let constants: String = constants.iter().enumerate().map(|(k, b)| constant(&format!("bytes.{id}.{k}"), b)).collect();
-    let (found, own) = lift::function(p, e, id, Names::Alone)?;
-    let outside = declarations(p, Names::Alone, 0..p.functions.len());
-    Ok([format!("{outside}{constants}{meant}"), format!("{outside}{own}{found}")])
+/// Both translations of each piece of a function: from MIR, and from the executable.
+pub fn pieces(p: &Program, e: &Executable, id: usize) -> Result<Vec<[String; 2]>, String> {
+    let f = &p.functions[id];
+    let pieces = Pieces::new(p, f, e.cuts[id].iter().map(|c| c.block).collect());
+    let outside = llvm::piece_declarations(p, f, &pieces);
+    let own = lift::constants(e, id)?;
+    let starts = std::iter::once(None).chain(pieces.cuts.iter().map(|b| Some(*b)));
+    let both = |start| {
+        let (meant, constants) = llvm::piece(p, id, &pieces, start)?;
+        let constants: String = constants.iter().enumerate().map(|(k, b)| constant(&format!("bytes.{id}.{k}"), b)).collect();
+        let found = lift::piece(p, e, id, &pieces, start)?;
+        Ok([format!("{outside}{constants}{meant}"), format!("{outside}{own}{found}")])
+    };
+    starts.map(both).collect()
 }
 
 fn read(text: &str) -> Result<Module, String> {
@@ -61,11 +70,17 @@ fn fine(p: &Program) -> Vec<String> {
         // Constants are in memory of their own, that nobody hands out as something else.
         "pointers from the caller do not point into global variables".into(),
     ];
-    out.extend((0..p.functions.len()).map(|id| format!("{} does the same when either side calls it", Names::Alone.of(p, id))));
+    let mut names: Vec<String> = (0..p.functions.len()).map(|id| Names::Numbered.of(p, id)).collect();
+    names.extend((0..p.functions.iter().map(|f| f.blocks.len()).max().unwrap_or(0)).map(pieces::name));
+    names.extend([LARGE_COPY.into(), LARGE_FILL.into()].into_iter().chain([2, 4, 8].map(llvm::repeat_name)));
+    out.extend(names.iter().map(|n| format!("{n} does the same when either side calls it")));
     out
 }
 
 fn judge(texts: &[String; 2], fine: &[String], limit: Duration) -> Result<(), String> {
+    if same(&texts[0], &texts[1]) {
+        return Ok(());
+    }
     let report = compare(texts, limit)?;
     match report.verdict {
         Verdict::Proved => match report.assumptions.iter().find(|a| !fine.contains(a)) {
@@ -81,32 +96,46 @@ fn judge(texts: &[String; 2], fine: &[String], limit: Duration) -> Result<(), St
     }
 }
 
-fn judge_safely(text: &Result<[String; 2], String>, fine: &[String], limit: Duration) -> Result<(), String> {
-    let run = || text.as_ref().map_err(String::clone).and_then(|t| judge(t, fine, limit));
-    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| Err("internal error".into()))
+fn judge_safely(text: &[String; 2], fine: &[String], limit: Duration) -> Result<(), String> {
+    catch_unwind(AssertUnwindSafe(|| judge(text, fine, limit))).unwrap_or_else(|_| Err("internal error".into()))
 }
 
 /// Checks all functions, some at the same time. Gives those without a proof.
 pub fn validate(p: &Program, e: &Executable, limit: Duration, threads: usize) -> Vec<Doubt> {
-    let texts: Vec<(usize, Result<[String; 2], String>)> = (0..p.functions.len()).map(|id| (id, both(p, e, id))).collect();
+    let mut doubts: Vec<(usize, String)> = vec![];
+    let mut texts: Vec<(usize, [String; 2])> = vec![];
+    for id in 0..p.functions.len() {
+        match pieces(p, e, id) {
+            Ok(all) => texts.extend(all.into_iter().map(|t| (id, t))),
+            Err(why) => doubts.push((id, why)),
+        }
+    }
     let fine = fine(p);
     let next = AtomicUsize::new(0);
-    let doubts = Mutex::new(vec![]);
+    let open = Mutex::new(vec![]);
     std::thread::scope(|s| {
         for _ in 0..threads.clamp(1, texts.len().max(1)) {
             s.spawn(|| {
-                while let Some((id, text)) = texts.get(next.fetch_add(1, Ordering::Relaxed)).map(|t| (t.0, &t.1)) {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((_, text)) = texts.get(i) else { break };
                     if judge_safely(text, &fine, limit).is_err() {
-                        doubts.lock().unwrap().push(id);
+                        open.lock().unwrap().push(i);
                     }
                 }
             });
         }
     });
-    let mut doubts = doubts.into_inner().unwrap();
-    doubts.sort();
+    let mut open = open.into_inner().unwrap();
+    open.sort();
     // The solver goes by the time of day, so on a busy computer it may give up early. The
     // second try is not shared with others, and takes longer.
-    let again = |id: usize| judge_safely(&texts[id].1, &fine, limit * 2).err().map(|why| Doubt { function: p.functions[id].name.clone(), why });
-    doubts.into_iter().filter_map(again).collect()
+    for i in open {
+        let (id, text) = &texts[i];
+        if doubts.iter().all(|d| d.0 != *id) && let Err(why) = judge_safely(text, &fine, limit * 2) {
+            doubts.push((*id, why));
+        }
+    }
+    doubts.sort();
+    doubts.into_iter().map(|(id, why)| Doubt { function: p.functions[id].name.clone(), why }).collect()
 }

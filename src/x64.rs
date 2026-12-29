@@ -5,6 +5,8 @@
 mod tests;
 mod show;
 
+use crate::llvm::signature;
+use crate::mir::Function;
 use std::fmt;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -18,9 +20,15 @@ pub const RBP: Reg = Reg(5);
 pub const RSI: Reg = Reg(6);
 pub const RDI: Reg = Reg(7);
 
-/// Where the words of a call go, in this order. Callees may change all of them.
+/// Where the words of a call go, in this order.
 pub const ARGUMENTS: [Reg; 12] = [RDI, RSI, RDX, RCX, Reg(8), Reg(9), Reg(10), Reg(11), Reg(3), Reg(12), Reg(13), Reg(14)];
 pub const RESULTS: [Reg; 2] = [RAX, RDX];
+/// Functions leave these as they were, unless a parameter arrives there.
+pub const PRESERVED: [Reg; 5] = [Reg(3), Reg(12), Reg(13), Reg(14), Reg(15)];
+pub fn preserved(f: &Function) -> impl Iterator<Item = Reg> + use<> {
+    let takes = signature(f).0.len();
+    PRESERVED.into_iter().filter(move |r| !ARGUMENTS.iter().take(takes).any(|a| a == r))
+}
 
 /// Memory at a register plus a number.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,8 +131,8 @@ pub enum Inst {
     Pop(Reg),
     /// `rcx` bytes from `rsi` to `rdi`, one after the other.
     CopyBytes,
-    /// `rcx` times `al` to `rdi`.
-    FillBytes,
+    /// `rcx` times the lowest bytes of `rax` to `rdi`, one after the other.
+    Fill(u8),
     Syscall,
     Trap,
 }
@@ -198,7 +206,12 @@ impl Inst {
             Inst::Push(r) => [rex(false, Reg(0), r, &[]).into_iter().collect(), vec![0x50 | r.0 & 7]].concat(),
             Inst::Pop(r) => [rex(false, Reg(0), r, &[]).into_iter().collect(), vec![0x58 | r.0 & 7]].concat(),
             Inst::CopyBytes => vec![0xf3, 0xa4],
-            Inst::FillBytes => vec![0xf3, 0xaa],
+            Inst::Fill(size) => match size {
+                1 => vec![0xf3, 0xaa],
+                2 => vec![0x66, 0xf3, 0xab],
+                4 => vec![0xf3, 0xab],
+                _ => vec![0xf3, 0x48, 0xab],
+            },
             Inst::Syscall => vec![0x0f, 0x05],
             Inst::Trap => vec![0x0f, 0x0b],
         }
@@ -308,7 +321,13 @@ fn read(bytes: &[u8]) -> Option<Inst> {
         0xc3 => Inst::Return,
         0x50..=0x57 => Inst::Push(own(first)),
         0x58..=0x5f => Inst::Pop(own(first)),
-        0xf3 => if b.get(1) == Some(&0xa4) { Inst::CopyBytes } else { Inst::FillBytes },
+        0xf3 => match (*b.get(1)?, half) {
+            (0xa4, _) => Inst::CopyBytes,
+            (0xaa, _) => Inst::Fill(1),
+            (0x48, _) => Inst::Fill(8),
+            (_, true) => Inst::Fill(2),
+            _ => Inst::Fill(4),
+        },
         _ if first < 0x40 && first & 7 == 1 => {
             let (_, from, to, _) = operands(1)?;
             Inst::Binary(ALU.iter().find(|a| a.1 == first >> 3)?.0, to, from)

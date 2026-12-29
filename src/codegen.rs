@@ -7,10 +7,12 @@
 mod value;
 
 use crate::layout::{Home, MAX_FRAME, builds_in_place, homes, is_bulky};
+use crate::lift::{Cell, Cut};
 use crate::llvm::{Word, signature, words};
 use crate::mir::{End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Ty};
+use crate::pieces::{Pieces, What, usual_cuts};
 use crate::syntax::{Res, err};
-use crate::x64::{ARGUMENTS, Alu, Cond, Inst, Mem, RAX, RBP, RCX, RDI, RDX, RSI, RSP, Reg};
+use crate::x64::{ARGUMENTS, Alu, Cond, Inst, Mem, RAX, RBP, RCX, RDI, RDX, RSI, RSP, Reg, preserved};
 use std::rc::Rc;
 
 /// Holds an address while it is worked out.
@@ -56,6 +58,10 @@ pub struct Code {
     pub items: Vec<Item>,
     pub constants: Vec<Rc<[u8]>>,
     pub regions: Vec<Region>,
+    /// The region of each local in memory.
+    pub owners: Vec<(Local, usize)>,
+    /// Hints for the check: where the cuts are. The label is the number of the block.
+    pub cuts: Vec<Cut>,
 }
 
 /// Where a local is. Numbers are offsets from `rbp`.
@@ -90,6 +96,8 @@ struct Generator<'a> {
     spare: Vec<i32>,
     /// Where the address for a bulky result is kept.
     result: Option<i32>,
+    /// Registers of the caller that are used here, and where they wait.
+    saved: Vec<(Reg, i32)>,
 }
 
 pub fn function(p: &Program, id: usize) -> Res<Code> {
@@ -98,7 +106,7 @@ pub fn function(p: &Program, id: usize) -> Res<Code> {
     if takes > ARGUMENTS.len() {
         return err(f.line, format!("the parameters of '{}' take {takes} registers, but only {} are supported so far", f.name, ARGUMENTS.len()));
     }
-    let mut g = Generator { p, f, out: Code::default(), spots: vec![], used: 0, labels: f.blocks.len(), spare: vec![], result: None };
+    let mut g = Generator { p, f, out: Code::default(), spots: vec![], used: 0, labels: f.blocks.len(), spare: vec![], result: None, saved: vec![] };
     g.prologue();
     for (b, block) in f.blocks.iter().enumerate() {
         g.out.items.push(Item::Label(b));
@@ -107,6 +115,25 @@ pub fn function(p: &Program, id: usize) -> Res<Code> {
         }
         g.end(&block.end.1);
     }
+    // A block without instructions starts where the next one does, and only one of them
+    // can be a cut. The code gets to the last one anyway.
+    let is_next = |i: usize, l: usize| next_is(&g.out.items, i, l);
+    let mut cuts = usual_cuts(f);
+    let mut here: Option<usize> = None;
+    for (i, item) in g.out.items.iter().enumerate() {
+        match item {
+            Item::Label(l) if cuts.contains(l) => {
+                if let Some(old) = here.replace(*l) {
+                    cuts.remove(&old);
+                }
+            }
+            Item::Label(_) => {}
+            Item::Jump(l) if is_next(i, *l) => {}
+            _ => here = None,
+        }
+    }
+    let pieces = Pieces::new(p, f, cuts);
+    g.out.cuts = pieces.cuts.iter().map(|b| g.cut(&pieces, *b)).collect();
     let frame = g.used.next_multiple_of(16);
     if frame > MAX_FRAME {
         return err(f.line, format!("the variables of '{}' take {frame} bytes, and at most {MAX_FRAME} are supported", f.name));
@@ -115,10 +142,14 @@ pub fn function(p: &Program, id: usize) -> Res<Code> {
     let start = [Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, frame as i32)];
     code.items.splice(0..0, start.map(Item::from));
     // A jump to what comes next anyway does nothing.
-    let next = |i: usize, l: usize, items: &[Item]| items[i + 1..].iter().take_while(|x| matches!(x, Item::Label(_))).any(|x| matches!(x, Item::Label(m) if *m == l));
-    let kept = (0..code.items.len()).filter(|i| !matches!(code.items[*i], Item::Jump(l) if next(*i, l, &code.items)));
+    let kept = (0..code.items.len()).filter(|i| !matches!(code.items[*i], Item::Jump(l) if next_is(&code.items, *i, l)));
     code.items = kept.map(|i| code.items[i].clone()).collect();
     Ok(code)
+}
+
+/// Whether this label comes right after an item.
+fn next_is(items: &[Item], i: usize, label: usize) -> bool {
+    items[i + 1..].iter().take_while(|x| matches!(x, Item::Label(_))).any(|x| matches!(x, Item::Label(m) if *m == label))
 }
 
 fn slot(at: i32) -> Mem {
@@ -145,8 +176,31 @@ impl Generator<'_> {
         at
     }
 
+    /// Where everything is that is needed from this block on.
+    fn cut(&self, pieces: &Pieces, block: usize) -> Cut {
+        let place = |what| match what {
+            What::Result => Some(self.result.unwrap()),
+            What::Word(l, k) => match (self.spots[l], k) {
+                (Spot::Word(at), _) | (Spot::Pair(at, _), 0) | (Spot::Pair(_, at), _) => Some(at),
+                spot => unreachable!("word {k} of {spot:?}"),
+            },
+            What::Memory(l) => if let Spot::There(at) = self.spots[l] { Some(at) } else { None },
+        };
+        let words = pieces.takes(self.f, Some(block)).into_iter().filter_map(|t| Some((t.0, Cell::Slot(place(t.0)?)))).collect();
+        let home = |r: Reg| self.saved.iter().find(|s| s.0 == r).map_or(Cell::Register(r), |s| Cell::Slot(s.1));
+        Cut { address: 0, block, words, before: preserved(self.f).map(|r| (r, home(r))).collect() }
+    }
+
     /// Makes room for all locals and stores the parameters.
     fn prologue(&mut self) {
+        // Calls with many arguments use registers that belong to the caller.
+        let calls = self.f.blocks.iter().filter_map(|b| if let End::Call { function, .. } = &b.end.1 { Some(*function) } else { None });
+        let most = calls.map(|id| signature(&self.p.functions[id]).0.len()).max().unwrap_or(0);
+        for r in preserved(self.f).filter(|r| ARGUMENTS[..most].contains(r)).collect::<Vec<_>>() {
+            let at = self.space(8);
+            self.save(at, r);
+            self.saved.push((r, at));
+        }
         let mut registers = ARGUMENTS.into_iter();
         if is_bulky(&self.f.locals[RESULT].ty) {
             let at = self.space(8);
@@ -163,7 +217,11 @@ impl Generator<'_> {
                 Home::Word => Spot::Word(self.space(8)),
                 Home::Pair => Spot::Pair(self.space(8), self.space(8)),
                 Home::Memory(_) if given && is_bulky(ty) => Spot::There(self.space(8)),
-                Home::Memory(size) => Spot::Here(self.region(size)),
+                Home::Memory(size) => {
+                    let at = self.region(size);
+                    self.out.owners.push((l, self.out.regions.len() - 1));
+                    Spot::Here(at)
+                }
             };
             match (spot, from.as_slice()) {
                 (Spot::Word(at) | Spot::There(at), [r]) => self.save(at, *r),
@@ -364,6 +422,9 @@ impl Generator<'_> {
                         self.fetch(RDX, n);
                     }
                     _ => self.word(RAX, &result),
+                }
+                for (r, at) in self.saved.clone() {
+                    self.fetch(r, at);
                 }
                 [Inst::Move(RSP, RBP), Inst::Pop(RBP), Inst::Return].into_iter().for_each(|i| self.put(i));
             }
