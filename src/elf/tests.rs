@@ -98,3 +98,82 @@ fn random_programs_run_like_the_interpreter() {
         }
     }
 }
+
+/// Blocks of many sizes that come and go. If two of them overlapped, or lost something when
+/// they grew, the sums would differ.
+#[test]
+fn memory_is_not_shared() {
+    let features = include_str!("../../tests/features.wyo");
+    let show = &features[features.find("#[io]\nfn digits").unwrap()..features.find("fn swap").unwrap()];
+    for (k, (of, one, sum)) in [
+        ("u8", "n as u8", "x as u64"),
+        ("[u16; 3]", "[n as u16; 3]", "(x[0] as u64) + (x[2] as u64)"),
+        ("[u64; 25]", "[n; 25]", "x[0] ^ x[13] ^ x[24]"),
+    ].into_iter().enumerate() {
+        agrees(&format!("memory{k}"), &format!("#![dialect(Rust)]
+            {show}
+            fn next(seed: &mut u64) -> u64 {{ *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); *seed >> 33 }}
+            fn sum(all: &[Vec<{of}>]) -> u64 {{
+                let mut total = 0u64;
+                for i in 0..all.len() {{ for j in 0..all[i].len() {{ let x = all[i][j]; total = total.wrapping_mul(31).wrapping_add({sum}); }} }}
+                total
+            }}
+            #[io]
+            fn main() {{
+                let mut seed = {k}u64;
+                let mut all: Vec<Vec<{of}>> = Vec::new();
+                let mut boxes: Vec<Box<{of}>> = Vec::new();
+                for round in 0..400u32 {{
+                    let what = next(&mut seed) % 5;
+                    let n = next(&mut seed);
+                    if what < 2 || all.len() == 0 {{
+                        all.push(Vec::new());
+                    }} else if what == 2 {{
+                        drop(all.remove_last());
+                    }} else {{
+                        let i = (n as usize) % all.len();
+                        let many = next(&mut seed) % 60;
+                        for m in 0..many {{ let n = n ^ m; all[i].push({one}); }}
+                        if n % 7 == 0 {{ let old = replace(&mut all[i], Vec::new()); drop(old); }}
+                    }}
+                    if what % 2 == 0 {{ boxes.push(Box::new({one})); }} else if boxes.len() > 0 {{ let x = *boxes.remove_last(); seed ^= {sum}; }}
+                    if round % 40 == 0 {{ show((sum(&all) >> 1) as i64); }}
+                }}
+                while all.len() > 0 {{ drop(all.remove_last()); }}
+                while boxes.len() > 0 {{ drop(boxes.remove_last()); }}
+                drop(all); drop(boxes);
+                show((seed >> 1) as i64);
+            }}"));
+    }
+}
+
+/// Runs with little memory.
+fn run_small(name: &str, text: &str) -> (String, Option<i32>) {
+    let m = module(text).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tests").join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, compile(&m.program).file).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new("sh").args(["-c", "ulimit -v 40000; exec \"$0\""]).arg(&path).output().unwrap();
+    (String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr), out.status.code())
+}
+#[test]
+fn memory_is_used_again() {
+    // Hundreds of megabytes in total, from small and from large blocks.
+    let text = "#![dialect(Rust)]
+        #[io]
+        fn main() {
+            for i in 0..100000u32 { let b = Box::new([i; 300]); drop(b); }
+            for i in 0..40u32 { let mut v: Vec<u64> = Vec::new(); for k in 0..600000u64 { v.push(k); } drop(v); }
+            print!(\"done\");
+        }";
+    assert_eq!(run_small("again", text), ("done".into(), Some(0)));
+}
+#[test]
+fn no_memory_ends_the_program() {
+    for (k, one) in ["[1u8; 100]", "[1u64; 20000]"].iter().enumerate() {
+        let of = if k == 0 { "[u8; 100]" } else { "[u64; 20000]" };
+        let text = format!("#![dialect(Rust)] #[io] fn main() {{ print!(\"go \"); let mut v: Vec<Box<{of}>> = Vec::new(); while v.len() < 100000000 {{ v.push(Box::new({one})); }} while v.len() > 0 {{ drop(v.remove_last()); }} drop(v); }}");
+        assert_eq!(run_small(&format!("full{k}"), &text), ("go there is no memory left\n".into(), Some(71)));
+    }
+}

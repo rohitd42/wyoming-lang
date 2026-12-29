@@ -2,6 +2,7 @@ use super::*;
 use crate::codegen::{self, Code, Item, Target};
 use crate::driver::module;
 use crate::elf::{executable, tests::{compile, run}};
+use crate::mir::{Act, End, Function};
 use crate::random::Random;
 use crate::lift::Cell;
 use crate::x64::{Alu, Cond, Inst, Mem, RBP, RSP, Reg, Shift};
@@ -112,8 +113,16 @@ fn wrong_hint(r: &mut Random, code: &mut Code) -> Option<String> {
     })
 }
 
+fn uses_heap(f: &Function) -> bool {
+    f.blocks.iter().any(|b| matches!(b.end.1, End::Act { act, .. } if act != Act::Read))
+}
+
 /// No mistake may pass that makes the program print something else.
 fn mistakes_are_found(seed: u64, hints: bool) {
+    mistakes_in(seed, hints, |_| true);
+}
+/// The same in some of the functions.
+fn mistakes_in(seed: u64, hints: bool, which: fn(&Function) -> bool) {
     let mut r = Random::new(seed);
     let m = module(include_str!("../../tests/features.wyo")).unwrap();
     let p = &m.program;
@@ -137,7 +146,7 @@ fn mistakes_are_found(seed: u64, hints: bool) {
         } else {
             mistake(&mut r, &mut codes[id].items)
         };
-        let Some(mut what) = what.filter(|_| id != main) else { continue };
+        let Some(mut what) = what.filter(|_| id != main && which(&p.functions[id])) else { continue };
         if hints {
             let Some(hint) = wrong_hint(&mut r, &mut codes[id]) else { continue };
             what = format!("{what}, and {hint}");
@@ -177,6 +186,14 @@ fn mistakes_are_found_2() {
 #[test]
 fn mistakes_are_found_3() {
     mistakes_are_found(3, false);
+}
+#[test]
+fn mistakes_with_the_heap_are_found() {
+    mistakes_in(6, false, uses_heap);
+}
+#[test]
+fn wrong_hints_about_the_heap() {
+    mistakes_in(7, true, uses_heap);
 }
 #[test]
 fn wrong_hints_hide_no_mistakes_1() {

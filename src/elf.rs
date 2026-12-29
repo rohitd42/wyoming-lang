@@ -3,23 +3,27 @@
 //! The runtime at its start is trusted: it calls `main`, writes output and ends the
 //! process. So is the header, by which Linux finds the code.
 
+mod heap;
 #[cfg(test)]
 pub mod tests;
 
 use crate::codegen::{Code, Item, Region, Target};
 use crate::lift::Cut;
-use crate::mir::Local;
-use crate::x64::{Alu, Cond, Inst, RAX, RDI, RDX, RSI, Reg};
+use crate::layout::{COUNT, ROOM};
+use crate::mir::{Local, MAX_ELEMENTS};
+use crate::x64::{Alu, Cond, Inst, Mem, RAX, RCX, RDI, RDX, RSI, Reg};
 use std::collections::HashMap;
 
 /// Where the file starts in memory.
 const BASE: u64 = 0x40_0000;
 const PAGE: u64 = 0x1000;
-const HEADERS: usize = 64 + 3 * 56;
+const HEADERS: usize = 64 + 4 * 56;
 
 const PANIC_TEXT: &[u8] = b"the program panicked\n";
+const MEMORY_TEXT: &[u8] = b"there is no memory left\n";
 /// Exit codes, the first one as in Rust.
 pub const PANICKED: u64 = 101;
+pub const NO_MEMORY: u64 = 71;
 pub const NO_IO: u64 = 74;
 
 /// What Linux returns when a signal came first.
@@ -32,6 +36,8 @@ pub struct Executable {
     pub print: u64,
     pub read: u64,
     pub panic: u64,
+    /// What gives memory, takes it back, and makes room in a `Vec`.
+    pub heap: [u64; 3],
     /// For each function, where its constants are and their lengths.
     pub constants: Vec<Vec<(u64, u64)>>,
     pub regions: Vec<Vec<Region>>,
@@ -119,7 +125,7 @@ fn read() -> Vec<Item> {
 
 pub fn executable(codes: &[Code], main: usize) -> Executable {
     let length = |items: &[Item]| assemble(items, 0, &|_| 0).0.len() as u64;
-    let runtime = [start(main), panic(), print(), read()];
+    let runtime = [start(main), panic(), print(), read(), heap::new(), heap::free(), heap::grow()];
     let mut starts = vec![];
     let mut at = BASE + PAGE;
     for items in runtime.iter().chain(codes.iter().map(|c| &c.items)) {
@@ -129,7 +135,7 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
     let text_end = at;
     // Another page, as this one is not to be run.
     let data = text_end.next_multiple_of(PAGE);
-    let mut bytes = PANIC_TEXT.to_vec();
+    let mut bytes = [PANIC_TEXT, MEMORY_TEXT].concat();
     let mut constants = vec![];
     for c in codes {
         let mut own = vec![];
@@ -145,6 +151,7 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
     }
 
     let (panic, print, read, functions) = (starts[1], starts[2], starts[3], &starts[runtime.len()..]);
+    let heap = [starts[4], starts[5], starts[6]];
     let mut text = vec![];
     let mut cuts = vec![];
     for (k, items) in runtime.iter().chain(codes.iter().map(|c| &c.items)).enumerate() {
@@ -153,7 +160,10 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
             Item::Call(Target::Print) => print,
             Item::Call(Target::Read) => read,
             Item::Call(Target::Panic) => panic,
-            Item::Constant(_, n) => if k < runtime.len() { data } else { constants[k - runtime.len()][*n].0 },
+            Item::Call(Target::New) => heap[0],
+            Item::Call(Target::Free) => heap[1],
+            Item::Call(Target::Grow) => heap[2],
+            Item::Constant(_, n) => if k < runtime.len() { data + if *n == 0 { 0 } else { PANIC_TEXT.len() as u64 } } else { constants[k - runtime.len()][*n].0 },
             _ => unreachable!(),
         };
         let (bytes, labels) = assemble(items, starts[k], &find);
@@ -169,7 +179,7 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
     file.resize((data - BASE) as usize, 0);
     file.extend(&bytes);
     let ends = functions[1..].iter().copied().chain([text_end]);
-    Executable { file, functions: functions.iter().copied().zip(ends).collect(), print, read, panic, constants, regions: codes.iter().map(|c| c.regions.clone()).collect(), owners: codes.iter().map(|c| c.owners.clone()).collect(), cuts }
+    Executable { file, functions: functions.iter().copied().zip(ends).collect(), print, read, panic, heap, constants, regions: codes.iter().map(|c| c.regions.clone()).collect(), owners: codes.iter().map(|c| c.owners.clone()).collect(), cuts }
 }
 
 fn header(entry: u64, text: u64, data: u64, size: u64) -> Vec<u8> {
@@ -187,22 +197,25 @@ fn header(entry: u64, text: u64, data: u64, size: u64) -> Vec<u8> {
     long(&mut out, 64); // Segments follow this header.
     long(&mut out, 0);
     word(&mut out, 0);
-    for n in [64, 56, 3, 64, 0, 0] {
+    for n in [64, 56, 4, 64, 0, 0] {
         half(&mut out, n);
     }
-    let mut segment = |kind: u32, flags: u32, address: u64, size: u64| {
+    let mut segment = |kind: u32, flags: u32, address: u64, size: u64, memory: u64| {
         word(&mut out, kind);
         word(&mut out, flags);
-        long(&mut out, address.saturating_sub(BASE));
+        long(&mut out, if size > 0 { address - BASE } else { 0 });
         long(&mut out, address);
         long(&mut out, address);
         long(&mut out, size);
-        long(&mut out, size);
+        long(&mut out, memory);
         long(&mut out, if kind == LOAD { PAGE } else { 16 });
     };
-    segment(LOAD, read | execute, BASE + PAGE, text);
-    segment(LOAD, read, data, size);
-    segment(STACK, read | write, 0, 0);
+    segment(LOAD, read | execute, BASE + PAGE, text, text);
+    segment(LOAD, read, data, size, size);
+    assert!(data + size < heap::STATE, "the executable is too large");
+    // Not in the file, so Linux fills it with zeros.
+    segment(LOAD, read | write, heap::STATE, 0, heap::STATE_SIZE);
+    segment(STACK, read | write, 0, 0, 0);
     debug_assert_eq!(out.len(), HEADERS);
     out
 }

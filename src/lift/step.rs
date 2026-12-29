@@ -168,6 +168,19 @@ impl Lifter<'_> {
             self.forget(&PRESERVED);
             return self.write(RAX, Kind::Number, v);
         }
+        let [new, free, grow] = self.e.heap;
+        if to == new {
+            let size = self.number(RDI)?;
+            let v = llvm::new(&mut self.w, size);
+            self.forget(&PRESERVED);
+            return self.write(RAX, Kind::Pointer, v);
+        }
+        if to == free || to == grow {
+            let (at, size) = (self.pointer(RDI)?, self.number(RSI)?);
+            if to == free { llvm::free(&mut self.w, at, size) } else { llvm::grow(&mut self.w, at, size) }
+            self.forget(&PRESERVED);
+            return Ok(());
+        }
         let id = self.e.functions.iter().position(|f| f.0 == to).ok_or("a call to something that is no function")?;
         let callee = &self.p.functions[id];
         let (takes, gives) = signature(callee);
