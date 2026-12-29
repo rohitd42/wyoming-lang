@@ -227,7 +227,7 @@ impl<'a> Lifter<'a> {
         let f = &p.functions[id];
         let takes = pieces.takes(f, start);
         let mut w = Writer::new(piece_header(f, &takes));
-        w.names_large = true;
+        w.is_piece = true;
         let flags = [w.var("i64"), w.var("i64")];
         // The memory of variables is given, and the rest is only used within a piece.
         let mut memory: Vec<Value> = vec![Value::Const(String::new()); e.regions[id].len()];

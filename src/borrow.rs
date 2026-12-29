@@ -126,6 +126,7 @@ fn operands(r: &Rvalue) -> Vec<&Operand> {
     match r {
         Rvalue::Use(a) | Rvalue::Un(_, a) | Rvalue::Cast(a, _) | Rvalue::Repeat(a, _) => vec![a],
         Rvalue::Bin(_, a, b) | Rvalue::Wrapping(_, a, b) | Rvalue::Fits(_, a, b) | Rvalue::Slice(_, _, a, b) => vec![a, b],
+        Rvalue::Float(_, _, xs) => xs.iter().collect(),
         Rvalue::Aggregate(_, _, all) | Rvalue::Array(_, all) => all.iter().collect(),
         Rvalue::Ref(..) | Rvalue::Len(_) | Rvalue::Discr(_) | Rvalue::Bytes(_) | Rvalue::Empty(_) => vec![],
     }
@@ -254,7 +255,7 @@ impl Point<'_> {
                 self.place(&(*l).into(), Access::Write)?;
                 self.gone(*l);
             }
-            Operand::Int(..) | Operand::Bool(_) | Operand::Unit => {}
+            Operand::Int(..) | Operand::Bool(_) | Operand::Float(..) | Operand::Unit => {}
         }
         Ok(())
     }

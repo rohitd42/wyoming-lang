@@ -171,7 +171,7 @@ pub fn backwards(s: &Stmt, homes: &[Home], now: &mut BTreeSet<Local>) {
                     read(p, now);
                     [a, b].iter().for_each(|o| operand(o, now));
                 }
-                Rvalue::Aggregate(_, _, os) | Rvalue::Array(_, os) => os.iter().for_each(|o| operand(o, now)),
+                Rvalue::Aggregate(_, _, os) | Rvalue::Array(_, os) | Rvalue::Float(_, _, os) => os.iter().for_each(|o| operand(o, now)),
                 Rvalue::Bytes(_) | Rvalue::Empty(_) => {}
             }
         }

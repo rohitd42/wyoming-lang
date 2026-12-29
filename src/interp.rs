@@ -11,6 +11,8 @@ use crate::syntax::{BinOp, UnOp};
 pub enum Value {
     Int(i128),
     Bool(bool),
+    /// Its bits.
+    Float(u64),
     Unit,
     /// The variant and its fields.
     Adt(u32, Vec<Value>),
@@ -148,6 +150,7 @@ impl<'a> Machine<'a> {
             },
             Operand::Int(n, _) => Value::Int(*n),
             Operand::Bool(b) => Value::Bool(*b),
+            Operand::Float(b, _) => Value::Float(*b),
             Operand::Unit => Value::Unit,
         })
     }
@@ -356,6 +359,19 @@ impl<'a> Machine<'a> {
                 Value::Int(self.length(&p)? as i128)
             }
             Rvalue::Cast(a, t) => Value::Int(t.wrap_bits(self.int(a)?)),
+            Rvalue::Float(op, wide, xs) => {
+                let mut bits = [0; 2];
+                for (b, x) in bits.iter_mut().zip(xs) {
+                    *b = if let Value::Float(b) = self.operand(x)? { b } else { self.int(x)? as u64 };
+                }
+                let v = op.run(*wide, bits[0], bits[1]);
+                match op.result(*wide) {
+                    Ty::Float(_) => Value::Float(v),
+                    Ty::Bool => Value::Bool(v != 0),
+                    Ty::Int(t) => Value::Int(t.wrap_bits(i128::from(v))),
+                    _ => unreachable!("no operation gives this"),
+                }
+            }
             Rvalue::Aggregate(_, v, fields) => Value::Adt(*v, fields.iter().map(|o| self.operand(o)).collect::<Run<_>>()?),
             Rvalue::Array(_, items) => Value::Seq(items.iter().map(|o| self.operand(o)).collect::<Run<_>>()?),
             Rvalue::Repeat(x, n) => Value::Seq(vec![self.operand(x)?; *n as usize]),

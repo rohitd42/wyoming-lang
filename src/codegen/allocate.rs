@@ -269,6 +269,7 @@ pub fn fixed(p: &Program, f: &Function, pieces: &Pieces) -> BTreeMap<Local, u64>
                     let n = match r {
                         Rvalue::Use(Operand::Int(n, _)) => Some(*n as i64 as u64),
                         Rvalue::Use(Operand::Bool(b)) => Some(u64::from(*b)),
+                        Rvalue::Use(Operand::Float(b, _)) => Some(*b),
                         Rvalue::Len(q) => if let Ty::Array(_, n) = p.place_ty(f, q) { Some(n) } else { None },
                         _ => None,
                     };

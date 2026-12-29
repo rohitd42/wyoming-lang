@@ -20,6 +20,7 @@ fn some_at(r: &mut Random, p: &Program, ty: &Ty, depth: u32) -> Value {
             _ => t.wrap(r.below(12) as i128 - 4),
         }),
         Ty::Bool => Value::Bool(r.below(2) == 1),
+        Ty::Float(wide) => Value::Float(crate::float::some(r, *wide)),
         Ty::Unit => Value::Unit,
         Ty::Adt(id) => {
             let variants = &p.adts[*id as usize].variants;
@@ -66,6 +67,7 @@ fn followed(m: &mut Machine, v: &Value) -> Value {
 fn in_logic(v: &Value) -> eval_terms::Value {
     match v {
         Value::Int(n) => eval_terms::Value::Int(*n),
+        Value::Float(b) => logic::eval::Value::Data(0, vec![logic::eval::Value::Int(i128::from(*b))]),
         Value::Bool(b) => eval_terms::Value::Bool(*b),
         Value::Unit => eval_terms::Value::Data(0, vec![]),
         Value::Adt(v, fields) => eval_terms::Value::Data(*v, fields.iter().map(in_logic).collect()),

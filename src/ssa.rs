@@ -53,9 +53,9 @@ pub struct Writer {
     pub cur: usize,
     temps: usize,
     allocas: String,
-    /// Large copies and fills call something with a name, as solvers cannot look into
-    /// them.
-    pub names_large: bool,
+    /// Whether this is for comparing pieces. Then large copies and fills, and operations on
+    /// floats, call something with a name, as solvers cannot or should not look into them.
+    pub is_piece: bool,
 }
 
 /// `code!(w, "add i64 ", a, ", ", b)` writes an instruction made of text and values.
@@ -93,7 +93,7 @@ impl From<&Value> for Part {
 
 impl Writer {
     pub fn new(header: String) -> Writer {
-        Writer { header, vars: vec![], blocks: vec![Block::default()], cur: 0, temps: 0, allocas: String::new(), names_large: false }
+        Writer { header, vars: vec![], blocks: vec![Block::default()], cur: 0, temps: 0, allocas: String::new(), is_piece: false }
     }
     pub fn var(&mut self, ty: &str) -> usize {
         self.vars.push(ty.into());
@@ -256,7 +256,7 @@ impl Writer {
                     }
                     Op::Code(None, ps) => {
                         let text = text(ps, &now, &names);
-                        let _ = writeln!(body, "  {}", if self.names_large { crate::llvm::name_large(text) } else { text });
+                        let _ = writeln!(body, "  {}", if self.is_piece { crate::llvm::name_large(text) } else { text });
                     }
                     Op::Code(Some(t), ps) => {
                         let (name, text) = (format!("%t{t}"), text(ps, &now, &names));

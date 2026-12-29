@@ -247,6 +247,11 @@ impl<'a> Path<'a> {
                     self.overflows.insert(over);
                     return Some(Some(over));
                 }
+                // An operation on floats: the same for the same operands in the same order.
+                if name.starts_with("float.") {
+                    let args: Vec<String> = args.iter().map(|a| format!("#{a}")).collect();
+                    return Some(Some(t.atom(format!("{name} {}", args.join(" ")), bits(ty)?)));
+                }
                 let size = args.get(2).and_then(|n| t.known(*n)).filter(|n| *n <= SMALL && meant);
                 match (name, size) {
                     // Only what is meant: this makes more of it defined, where the two

@@ -455,6 +455,7 @@ impl Generator<'_> {
         match o {
             Operand::Int(n, _) => Some(*n as i64 as u64),
             Operand::Bool(b) => Some(u64::from(*b)),
+            Operand::Float(b, _) => Some(*b),
             Operand::Move(l) if let Spot::Fixed(n) = self.spots[*l] => Some(n),
             Operand::Copy(p) if p.proj.is_empty() && let Spot::Fixed(n) = self.spots[p.local] => Some(n),
             _ => None,
@@ -511,6 +512,7 @@ impl Generator<'_> {
     fn load(&mut self, to: Reg, from: Mem, ty: &Ty) {
         match ty {
             Ty::Int(t) => self.put(Inst::Load { to, from, size: t.bytes() as u8, signed: t.signed && t.bits < 64 }),
+            Ty::Float(wide) => self.put(Inst::Load { to, from, size: if *wide { 8 } else { 4 }, signed: false }),
             Ty::Bool => {
                 self.put(Inst::Load { to, from, size: 1, signed: false });
                 self.put(Inst::With(Alu::And, to, 1, false));

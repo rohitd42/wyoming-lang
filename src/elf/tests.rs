@@ -177,3 +177,40 @@ fn no_memory_ends_the_program() {
         assert_eq!(run_small(&format!("full{k}"), &text), ("go there is no memory left\n".into(), Some(71)));
     }
 }
+
+/// Every operation on floats, on numbers where it is easy to be wrong. Here the processor
+/// itself is the judge of the interpreter.
+#[test]
+fn floats_are_the_same_down_to_the_bits() {
+    let features = include_str!("../../tests/features.wyo");
+    let show = &features[features.find("#[io]\nfn digits").unwrap()..features.find("fn swap").unwrap()];
+    for (k, f) in ["f64", "f32"].into_iter().enumerate() {
+        let (mut r, int) = (Random::new(31 + k as u64), if f == "f64" { "u64" } else { "u32" });
+        let list = |r: &mut Random| (0..160).map(|_| crate::float::some(r, f == "f64").to_string()).collect::<Vec<_>>().join(", ");
+        let numbers: Vec<String> = (0..160).map(|_| (r.number() >> r.below(64)).to_string()).collect();
+        let other = if f == "f64" { "f32" } else { "f64" };
+        agrees(&format!("floats{k}"), &format!("#![dialect(Rust)]
+            {show}
+            fn mix(seed: u64, x: u64) -> u64 {{ (seed ^ x).wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(seed >> 29) }}
+            #[io]
+            fn one(k: usize, x: {f}, y: {f}, n: u64) {{
+                let mut s = 0u64;
+                s = mix(s, (x + y).to_bits() as u64); s = mix(s, (x - y).to_bits() as u64);
+                s = mix(s, (x * y).to_bits() as u64); s = mix(s, (x / y).to_bits() as u64);
+                s = mix(s, x.sqrt().to_bits() as u64); s = mix(s, (-x).to_bits() as u64); s = mix(s, y.abs().to_bits() as u64);
+                s = mix(s, (x as {other}).to_bits() as u64);
+                if x < y {{ s = mix(s, 1); }} if x <= y {{ s = mix(s, 2); }} if x == y {{ s = mix(s, 3); }}
+                if x > y {{ s = mix(s, 4); }} if x >= y {{ s = mix(s, 5); }} if x != y {{ s = mix(s, 6); }} if x.is_nan() {{ s = mix(s, 7); }}
+                show((s >> 1) as i64);
+                show(x as i64); show((x as u64 >> 1) as i64); show(((x as u64) & 1) as i64); show(x as isize as i64);
+                show(x as i32 as i64); show(x as u32 as i64); show(x as i16 as i64); show(x as u16 as i64); show(x as i8 as i64); show(x as u8 as i64);
+                show(((n as {f}).to_bits() as u64 >> 1) as i64); show(((n as i64 as {f}).to_bits() as u64 >> 1) as i64); show(((n as i32 as {f}).to_bits() as u64 >> 1) as i64);
+                show(({f}::from_bits(n as {int}).to_bits() as u64 >> 1) as i64);
+            }}
+            #[io]
+            fn main() {{
+                let a: [{int}; 160] = [{}]; let b: [{int}; 160] = [{}]; let n: [u64; 160] = [{}];
+                for i in 0..160usize {{ one(i, {f}::from_bits(a[i]), {f}::from_bits(b[i]), n[i]); }}
+            }}", list(&mut r), list(&mut r), numbers.join(", ")));
+    }
+}

@@ -1,6 +1,7 @@
 //! What single instructions do.
 
 use super::*;
+use crate::float::{FloatOp, word};
 use crate::llvm;
 use crate::x64::{Cond, Mem, PRESERVED, RAX, RCX, RDI, RDX, RESULTS, RSI, Shift};
 
@@ -220,6 +221,28 @@ impl Lifter<'_> {
         self.now.flags = None;
     }
 
+    fn float(&mut self, op: FloatOp, wide: bool) -> Lift<()> {
+        use FloatOp::*;
+        // The operands as words of their size, which has to be all there is.
+        let from = match op {
+            FromSigned | FromUnsigned => 64,
+            Convert => word(!wide).bits,
+            _ => word(wide).bits,
+        };
+        let mut args = vec![];
+        for r in [RAX, RCX].into_iter().take(op.operands()) {
+            let v = self.number(r)?;
+            args.push(self.lowest(v, from));
+        }
+        let v = llvm::float(&mut self.w, op, wide, &args);
+        let bits = if let [Word::Int(t)] = llvm::words(&op.result(wide)).as_slice() { t.bits } else { 1 };
+        let v = self.extended(v, bits, false);
+        self.lose(RCX);
+        self.lose(RDX);
+        self.now.flags = None;
+        self.write(RAX, Kind::Number, v)
+    }
+
     fn lose(&mut self, r: Reg) {
         self.now.cells.remove(&Cell::Register(r));
     }
@@ -428,6 +451,7 @@ impl Lifter<'_> {
                 [RDI, RSI, RCX].iter().for_each(|r| self.lose(*r));
                 Ok(())
             }
+            Inst::Float(op, wide) => self.float(op, wide),
             Inst::Fill(size) => {
                 let (to, v, n) = (self.pointer(RDI)?, self.number(RAX)?, self.number(RCX)?);
                 let v = self.lowest(v, u32::from(size) * 8);

@@ -9,6 +9,7 @@
 mod tests;
 
 use crate::elf::Executable;
+use crate::float::ALL;
 use crate::lift;
 use crate::llvm::{self, ALONE, LARGE_COPY, LARGE_FILL, Names, constant};
 use crate::mir::Program;
@@ -74,6 +75,7 @@ fn fine(p: &Program) -> Vec<String> {
     names.extend((0..p.functions.len()).map(|id| Names::Numbered.of(p, id)));
     names.extend((0..p.functions.iter().map(|f| f.blocks.len()).max().unwrap_or(0)).map(pieces::name));
     names.extend([LARGE_COPY.into(), LARGE_FILL.into()].into_iter().chain([2, 4, 8].map(llvm::repeat_name)));
+    names.extend(ALL.into_iter().flat_map(|op| [false, true].map(|wide| llvm::float_name(op, wide))));
     out.extend(names.iter().map(|n| format!("{n} does the same when either side calls it")));
     out
 }

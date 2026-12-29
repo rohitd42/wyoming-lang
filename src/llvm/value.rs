@@ -44,6 +44,10 @@ impl Translator<'_> {
                 let a = self.word(a);
                 Got::Word(self.resize(a, from, to.bits))
             }
+            Rvalue::Float(op, wide, xs) => {
+                let xs: Vec<Value> = xs.iter().map(|x| self.word(x)).collect();
+                Got::Word(float(&mut self.w, *op, *wide, &xs))
+            }
             Rvalue::Aggregate(_, variant, fields) => return self.build(place, &ty, fields, |x, i| x.offset(&ty, *variant, i as u32), Some(*variant)),
             Rvalue::Array(of, items) => {
                 let size = self.p.layout(of).0;
@@ -111,7 +115,7 @@ impl Translator<'_> {
                 fill(&mut self.w, &to, &byte, &number(size));
             }
             _ if is_zero(x) => fill(&mut self.w, &to, &number(0), &number(size)),
-            Got::Word(v) if self.w.names_large => repeat(&mut self.w, &to, &v, one, &number(size / one)),
+            Got::Word(v) if self.w.is_piece => repeat(&mut self.w, &to, &v, one, &number(size / one)),
             v => {
                 let i = self.w.var("i64");
                 let (round, done) = (self.w.block(), self.w.block());
@@ -408,5 +412,5 @@ impl Translator<'_> {
 }
 
 fn is_zero(o: &Operand) -> bool {
-    matches!(o, Operand::Int(0, _) | Operand::Bool(false))
+    matches!(o, Operand::Int(0, _) | Operand::Bool(false) | Operand::Float(0, _))
 }

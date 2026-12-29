@@ -2,7 +2,7 @@ use super::*;
 use crate::codegen::{self, Code, Item, Target};
 use crate::driver::module;
 use crate::elf::{executable, tests::{compile, run}};
-use crate::mir::{Act, End, Function};
+use crate::mir::{Act, End, Function, Rvalue, Stmt};
 use crate::random::Random;
 use crate::lift::Cell;
 use crate::x64::{Alu, Cond, Inst, Mem, RBP, RSP, Reg, Shift};
@@ -23,6 +23,33 @@ fn a_number_is_no_way_into_memory() {
     assert!(judge(&texts, &[], Duration::from_secs(5)).is_err());
     let texts = [define(""), define("  %t1 = inttoptr i64 %a0 to ptr\n  %t2 = load i64, ptr %t1, align 1\n")];
     assert!(judge(&texts, &[], Duration::from_secs(5)).is_err());
+}
+
+/// Which NaN comes out depends on the order, and contracts are about every bit.
+#[test]
+fn the_order_of_operands_matters_for_floats() {
+    use crate::float::{ALL, FloatOp};
+    use crate::ssa::{Value, Writer};
+    let define = |op: FloatOp, wide: bool, args: [usize; 2]| {
+        let mut w = Writer::new(format!("i64 @{ALONE}(i64 %a0, i64 %a1)"));
+        w.is_piece = true;
+        let args: Vec<Value> = args.iter().take(op.operands()).map(|n| Value::Const(format!("%a{n}"))).collect();
+        let v = llvm::float(&mut w, op, wide, &args);
+        let v = if op.operands() == 2 && op.result(wide) == crate::mir::Ty::Bool { crate::code!(w, "zext i1 ", v, " to i64") } else { v };
+        w.ret("i64", Some(v));
+        format!("{}{}", llvm::float_declarations(), w.write())
+    };
+    let fine = fine(&module("fn main() {}").unwrap().program);
+    for op in ALL.into_iter().filter(|op| !matches!(op, FloatOp::Bits | FloatOp::FromBits | FloatOp::Convert)) {
+        let own = define(op, true, [0, 1]);
+        let ask = |other: String| judge(&[own.clone(), other], &fine, Duration::from_secs(5));
+        assert_eq!(compare(&[own.clone(), own.clone()], Duration::from_secs(5)).unwrap().verdict, Verdict::Proved, "{op:?}");
+        assert_eq!(ask(own.clone()), Ok(()));
+        // Even adding, and even though it only matters for a NaN.
+        for args in [[1, 0], [1, 1]] {
+            assert!(ask(define(op, true, args)).is_err(), "{op:?} {args:?}");
+        }
+    }
 }
 
 /// Changes one instruction, in a way that could be a mistake in the compiler.
@@ -71,6 +98,11 @@ fn mistake(r: &mut Random, items: &mut [Item]) -> Option<String> {
             Inst::Sign { wide } => Inst::Sign { wide: !wide },
             Inst::Divide { by, signed, wide } => if r.below(2) == 0 { Inst::Divide { by, signed: !signed, wide } } else { Inst::Divide { by, signed, wide: !wide } },
             Inst::Flag(c, a) => Inst::Flag(if c == Cond::Below { Cond::Less } else { Cond::Below }, a),
+            Inst::Float(op, wide) => {
+                let all = crate::float::ALL.map(|o| Inst::Float(o, if op.operands() == 1 { wide } else { r.below(4) > 0 }));
+                let works = |i: &Inst| *i != Inst::Float(op, wide) && matches!(i, Inst::Float(o, w) if crate::x64::float::encode(*o, *w).is_some());
+                *all.iter().cycle().skip(r.below(15)).find(|i| works(i))?
+            }
             Inst::CopyBytes => Inst::Fill(1),
             _ => return None,
         }),
@@ -115,6 +147,10 @@ fn wrong_hint(r: &mut Random, code: &mut Code) -> Option<String> {
 
 fn uses_heap(f: &Function) -> bool {
     f.blocks.iter().any(|b| matches!(b.end.1, End::Act { act, .. } if act != Act::Read))
+}
+
+fn uses_floats(f: &Function) -> bool {
+    f.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(&s.1, Stmt::Assign(_, Rvalue::Float(..))))
 }
 
 /// No mistake may pass that makes the program print something else.
@@ -194,6 +230,10 @@ fn mistakes_with_the_heap_are_found() {
 #[test]
 fn wrong_hints_about_the_heap() {
     mistakes_in(7, true, uses_heap);
+}
+#[test]
+fn mistakes_with_floats_are_found() {
+    mistakes_in(8, false, uses_floats);
 }
 #[test]
 fn wrong_hints_hide_no_mistakes_1() {

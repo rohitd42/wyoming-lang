@@ -6,6 +6,7 @@
 mod tests;
 mod value;
 
+use crate::float::{self, FloatOp, word};
 use crate::layout::{COUNT, Home, builds_in_place, homes, is_bulky, symbol};
 use crate::mir::{End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
 use crate::pieces::{self, Pieces, What};
@@ -58,6 +59,7 @@ pub fn words(ty: &Ty) -> Vec<Word> {
     match ty {
         Ty::Int(t) => vec![Word::Int(*t)],
         Ty::Bool => vec![Word::Bool],
+        Ty::Float(wide) => vec![Word::Int(word(*wide))],
         Ty::Unit => vec![],
         Ty::Ref(_, t) if matches!(**t, Ty::Slice(_)) => vec![Word::Address, Word::Length],
         Ty::Ref(..) | Ty::Box(_) | Ty::Adt(_) | Ty::Array(..) | Ty::Vec(_) => vec![Word::Address],
@@ -98,6 +100,10 @@ pub fn declarations(p: &Program, names: Names, which: impl Iterator<Item = usize
             let _ = writeln!(out, "declare {{ i{bits}, i1 }} @llvm.{name}.with.overflow.i{bits}(i{bits}, i{bits})");
         }
     }
+    for (f, bits) in [("float", 32), ("double", 64)] {
+        let _ = writeln!(out, "declare {f} @llvm.sqrt.f{bits}({f})");
+    }
+    out += "declare i64 @llvm.fptosi.sat.i64.f64(double)\ndeclare i64 @llvm.fptoui.sat.i64.f64(double)\n";
     for id in which {
         let (takes, gives) = signature(&p.functions[id]);
         let takes: Vec<String> = takes.iter().map(|w| w.llvm()).collect();
@@ -117,6 +123,66 @@ pub fn header(p: &Program, id: usize, names: Names) -> String {
 pub fn constant(name: &str, bytes: &[u8]) -> String {
     let text: String = bytes.iter().map(|b| format!("\\{b:02X}")).collect();
     format!("@{name} = private constant [{} x i8] c\"{text}\"\n", bytes.len())
+}
+
+/// What an operation on floats is called when pieces are compared. LLVM leaves open which
+/// NaN comes out, while contracts are about every bit. So there it is only known that the
+/// same operands in the same order give the same.
+pub fn float_name(op: FloatOp, wide: bool) -> String {
+    format!("float.{op:?}.{}", word(wide).bits)
+}
+/// The type of the operands.
+fn float_operand(op: FloatOp, wide: bool) -> &'static str {
+    use FloatOp::*;
+    match (op, wide) {
+        (FromSigned | FromUnsigned, _) | (Convert, false) => "i64",
+        (Convert, true) | (_, false) => "i32",
+        _ => "i64",
+    }
+}
+/// An operation on floats, which come as words with their bits. So does the result.
+pub fn float(w: &mut Writer, op: FloatOp, wide: bool, args: &[Value]) -> Value {
+    use FloatOp::*;
+    if w.is_piece && !matches!(op, Bits | FromBits) {
+        let ty = float_operand(op, wide);
+        let call = format!("call {} @{}({ty} ", words(&op.result(wide))[0].llvm(), float_name(op, wide));
+        return match args {
+            [a, b] => code!(w, call, a, format!(", {ty} "), b, ")"),
+            _ => code!(w, call, &args[0], ")"),
+        };
+    }
+    let (int, f) = if wide { ("i64", "double") } else { ("i32", "float") };
+    let (other_int, other) = if wide { ("i32", "float") } else { ("i64", "double") };
+    let from = |w: &mut Writer, int: &str, f: &str, a: &Value| code!(w, format!("bitcast {int} "), a, format!(" to {f}"));
+    let two = |w: &mut Writer, how: &str| {
+        let (a, b) = (from(w, int, f, &args[0]), from(w, int, f, &args[1]));
+        code!(w, format!("{how} {f} "), a, ", ", b)
+    };
+    let made = match op {
+        Less => return two(w, "fcmp olt"),
+        AtMost => return two(w, "fcmp ole"),
+        Equal => return two(w, "fcmp oeq"),
+        Bits | FromBits => return args[0].clone(),
+        ToSigned | ToUnsigned => {
+            let a = from(w, int, f, &args[0]);
+            return code!(w, format!("call i64 @llvm.fpto{}i.sat.i64.f64(double ", if op == ToSigned { 's' } else { 'u' }), a, ")");
+        }
+        Add => two(w, "fadd"),
+        Sub => two(w, "fsub"),
+        Mul => two(w, "fmul"),
+        Div => two(w, "fdiv"),
+        Sqrt => {
+            let a = from(w, int, f, &args[0]);
+            code!(w, format!("call {f} @llvm.sqrt.f{}({f} ", word(wide).bits), a, ")")
+        }
+        Convert => {
+            let a = from(w, other_int, other, &args[0]);
+            code!(w, format!("{} {other} ", if wide { "fpext" } else { "fptrunc" }), a, format!(" to {f}"))
+        }
+        FromSigned => code!(w, "sitofp i64 ", &args[0], format!(" to {f}")),
+        FromUnsigned => code!(w, "uitofp i64 ", &args[0], format!(" to {f}")),
+    };
+    code!(w, format!("bitcast {f} "), made, format!(" to {int}"))
 }
 
 pub fn print(w: &mut Writer, address: Value, length: Value) {
@@ -196,6 +262,14 @@ pub fn hand_on(w: &mut Writer, cut: usize, takes: &[(What, Word)], values: Vec<V
     let v = w.code(parts);
     w.ret(&ty, Some(v));
 }
+pub fn float_declarations() -> String {
+    let all = float::ALL.into_iter().flat_map(|op| [(op, false), (op, true)]);
+    let line = |(op, wide): (FloatOp, bool)| {
+        let takes = vec![float_operand(op, wide); op.operands()].join(", ");
+        format!("declare {} @{}({takes}) nounwind willreturn memory(none)\n", words(&op.result(wide))[0].llvm(), float_name(op, wide))
+    };
+    all.map(line).collect()
+}
 /// `declare` lines for everything that pieces may call.
 pub fn piece_declarations(p: &Program, f: &Function, pieces: &Pieces) -> String {
     let mut out = declarations(p, Names::Numbered, 0..p.functions.len());
@@ -203,6 +277,7 @@ pub fn piece_declarations(p: &Program, f: &Function, pieces: &Pieces) -> String 
     for size in [2, 4, 8] {
         let _ = writeln!(out, "declare void @{}(ptr, i{}, i64)", repeat_name(size), size * 8);
     }
+    out += &float_declarations();
     let gives = result_type(&signature(f).1);
     for cut in &pieces.cuts {
         let takes: Vec<String> = pieces.takes(f, Some(*cut)).iter().map(|t| t.1.llvm()).collect();
@@ -221,7 +296,7 @@ pub fn piece(p: &Program, id: usize, pieces: &Pieces, start: Option<usize>) -> R
     let f = &p.functions[id];
     let takes = pieces.takes(f, start);
     let mut w = Writer::new(piece_header(f, &takes));
-    w.names_large = true;
+    w.is_piece = true;
     let given = |what: What| takes.iter().position(|t| t.0 == what).map(|i| Value::Const(format!("%a{i}")));
     let mut stores = vec![];
     let mut spots = vec![];
@@ -487,7 +562,8 @@ impl Translator<'_> {
     fn load(&mut self, address: Value, ty: &Ty) -> Got {
         match ty {
             Ty::Unit => Got::Nothing,
-            Ty::Int(t) => Got::Word(code!(self.w, format!("load i{}, ptr ", t.bits), address, ", align 1")),
+            Ty::Int(IntTy { bits, .. }) => Got::Word(code!(self.w, format!("load i{bits}, ptr "), address, ", align 1")),
+            Ty::Float(wide) => Got::Word(code!(self.w, format!("load i{}, ptr ", word(*wide).bits), address, ", align 1")),
             Ty::Bool => {
                 let byte = code!(self.w, "load i8, ptr ", address, ", align 1");
                 Got::Word(code!(self.w, "trunc i8 ", byte, " to i1"))
@@ -506,6 +582,7 @@ impl Translator<'_> {
     fn store(&mut self, address: &Value, ty: &Ty, v: Got) {
         match (ty, v) {
             (_, Got::Nothing) => {}
+            (Ty::Float(wide), Got::Word(v)) => effect!(self.w, format!("store i{} ", word(*wide).bits), v, ", ptr ", address, ", align 1"),
             (Ty::Int(t), Got::Word(v)) => effect!(self.w, format!("store i{} ", t.bits), v, ", ptr ", address, ", align 1"),
             (Ty::Bool, Got::Word(v)) => {
                 let byte = code!(self.w, "zext i1 ", v, " to i8");
@@ -532,6 +609,7 @@ impl Translator<'_> {
             Operand::Move(l) => self.read(&(*l).into()),
             Operand::Int(n, _) => Got::Word(Value::from(*n)),
             Operand::Bool(b) => Got::Word(Value::Const(b.to_string())),
+            Operand::Float(b, _) => Got::Word(Value::from(i128::from(*b))),
             Operand::Unit => Got::Nothing,
         }
     }

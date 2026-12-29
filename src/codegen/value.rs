@@ -2,6 +2,7 @@
 
 use super::branch::small;
 use super::*;
+use crate::float::FloatOp;
 use crate::layout::builds_in_place;
 use crate::mir::{Rvalue, Stmt};
 use crate::syntax::{BinOp, UnOp};
@@ -116,6 +117,19 @@ impl Generator<'_> {
                     self.narrow(to, from, *t);
                     to
                 }
+            }
+            Rvalue::Float(FloatOp::Bits | FloatOp::FromBits, _, xs) => {
+                let to = register(self, &[]);
+                self.word_in(&xs[0], to)
+            }
+            Rvalue::Float(op, wide, xs) => {
+                self.word(RAX, &xs[0]);
+                if let Some(b) = xs.get(1) {
+                    // This leaves `rax` alone.
+                    self.word(RCX, b);
+                }
+                self.put(Inst::Float(*op, *wide));
+                RAX
             }
             Rvalue::Aggregate(id, variant, fields) => {
                 let first = self.p.adts[*id as usize].is_enum.then_some(*variant);
@@ -256,7 +270,7 @@ impl Generator<'_> {
         let Ty::Array(of, _) = ty else { unreachable!() };
         let (one, size) = (self.p.layout(of).0, self.p.layout(ty).0);
         let bulky = is_bulky(of);
-        let zero = matches!(x, Operand::Int(0, _) | Operand::Bool(false)) || one == 1 && !bulky && self.number(x) == Some(0);
+        let zero = matches!(x, Operand::Int(0, _) | Operand::Bool(false) | Operand::Float(0, _)) || one == 1 && !bulky && self.number(x) == Some(0);
         if !bulky && size > 0 && !zero {
             self.word(RAX, x);
         }
