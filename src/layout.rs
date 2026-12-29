@@ -17,6 +17,7 @@ impl Program {
         match ty {
             Ty::Int(t) => (t.bytes(), t.bytes()),
             Ty::Bool => (1, 1),
+            Ty::Float(wide) => (if *wide { 8 } else { 4 }, if *wide { 8 } else { 4 }),
             Ty::Unit => (0, 1),
             Ty::Array(of, n) => {
                 let (size, align) = self.layout(of);

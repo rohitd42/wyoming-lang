@@ -6,6 +6,7 @@
 
 mod show;
 
+use crate::float::FloatOp;
 use crate::syntax::{BinOp, Expr, ProofStmt, UnOp};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -20,6 +21,9 @@ pub struct IntTy {
 
 pub const USIZE: IntTy = IntTy { signed: false, bits: 64, size: true };
 pub const U8: IntTy = IntTy { signed: false, bits: 8, size: false };
+pub const U32: IntTy = IntTy { signed: false, bits: 32, size: false };
+pub const U64: IntTy = IntTy { signed: false, bits: 64, size: false };
+pub const I64: IntTy = IntTy { signed: true, bits: 64, size: false };
 pub const I32: IntTy = IntTy { signed: true, bits: 32, size: false };
 
 impl IntTy {
@@ -55,6 +59,8 @@ impl IntTy {
 pub enum Ty {
     Int(IntTy),
     Bool,
+    /// With 64 bits, or else 32.
+    Float(bool),
     Unit,
     /// An instance of a struct, an enum or a closure.
     Adt(u32),
@@ -137,6 +143,8 @@ pub enum Operand {
     Move(Local),
     Int(i128, IntTy),
     Bool(bool),
+    /// Its bits, and whether there are 64.
+    Float(u64, bool),
     Unit,
 }
 
@@ -155,6 +163,7 @@ pub enum Rvalue {
     Slice(bool, Place, Operand, Operand),
     Len(Place),
     Cast(Operand, IntTy),
+    Float(FloatOp, bool, Vec<Operand>),
     Aggregate(u32, u32, Vec<Operand>),
     Array(Ty, Vec<Operand>),
     Repeat(Operand, u64),
@@ -339,7 +348,7 @@ pub struct Program {
 impl Program {
     pub fn is_copy(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Ref(false, _) => true,
+            Ty::Int(_) | Ty::Bool | Ty::Float(_) | Ty::Unit | Ty::Ref(false, _) => true,
             Ty::Adt(id) => self.adts[*id as usize].copy,
             Ty::Array(t, _) => self.is_copy(t),
             Ty::Slice(_) | Ty::Ref(true, _) | Ty::Box(_) | Ty::Vec(_) => false,
@@ -357,7 +366,7 @@ impl Program {
     /// Whether a value is a reference, or has some inside.
     pub fn has_refs(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Box(_) | Ty::Vec(_) => false,
+            Ty::Int(_) | Ty::Bool | Ty::Float(_) | Ty::Unit | Ty::Box(_) | Ty::Vec(_) => false,
             Ty::Ref(..) => true,
             Ty::Adt(id) => self.adts[*id as usize].has_refs,
             Ty::Array(t, _) | Ty::Slice(t) => self.has_refs(t),
@@ -366,7 +375,7 @@ impl Program {
     /// The types that a value may have inside of it.
     fn inside(&self, ty: &Ty, seen: &mut BTreeSet<u32>) {
         match ty {
-            Ty::Int(_) | Ty::Bool | Ty::Unit => {}
+            Ty::Int(_) | Ty::Bool | Ty::Float(_) | Ty::Unit => {}
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Ref(_, t) | Ty::Box(t) | Ty::Vec(t) => self.inside(t, seen),
             Ty::Adt(id) => {
                 if seen.insert(*id) {
@@ -409,6 +418,7 @@ impl Program {
             Operand::Move(l) => f.locals[*l].ty.clone(),
             Operand::Int(_, t) => Ty::Int(*t),
             Operand::Bool(_) => Ty::Bool,
+            Operand::Float(_, wide) => Ty::Float(*wide),
             Operand::Unit => Ty::Unit,
         }
     }

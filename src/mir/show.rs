@@ -19,6 +19,7 @@ impl Program {
         match ty {
             Ty::Int(t) => t.to_string(),
             Ty::Bool => "bool".into(),
+            Ty::Float(wide) => if *wide { "f64" } else { "f32" }.into(),
             Ty::Unit => "()".into(),
             Ty::Adt(id) => self.adts[*id as usize].name.clone(),
             Ty::Array(t, n) => format!("[{}; {n}]", self.show_ty(t)),
@@ -87,6 +88,8 @@ impl Display for Operand {
             Operand::Move(l) => write!(f, "move _{l}"),
             Operand::Int(n, t) => write!(f, "{n}{t}"),
             Operand::Bool(b) => write!(f, "{b}"),
+            Operand::Float(b, true) => write!(f, "{:?}f64", f64::from_bits(*b)),
+            Operand::Float(b, false) => write!(f, "{:?}f32", f32::from_bits(*b as u32)),
             Operand::Unit => f.write_str("()"),
         }
     }
@@ -104,6 +107,10 @@ impl Display for Rvalue {
             Rvalue::Ref(m, p) => write!(f, "&{}{p}", word(m)),
             Rvalue::Slice(m, p, a, b) => write!(f, "&{}{p}[{a}..{b}]", word(m)),
             Rvalue::Len(p) => write!(f, "Len({p})"),
+            Rvalue::Float(op, wide, xs) => {
+                let xs: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+                write!(f, "{op:?}{}({})", if *wide { 64 } else { 32 }, xs.join(", "))
+            }
             Rvalue::Cast(a, t) => write!(f, "{a} as {t}"),
             Rvalue::Aggregate(id, v, fields) => write!(f, "adt{id}.{v}({})", list(fields)),
             Rvalue::Array(_, items) => write!(f, "[{}]", list(items)),

@@ -3,8 +3,10 @@
 
 #[cfg(test)]
 mod tests;
+pub mod float;
 mod show;
 
+use crate::float::FloatOp;
 use crate::llvm::signature;
 use crate::mir::Function;
 use std::fmt;
@@ -154,6 +156,8 @@ pub enum Inst {
     Fill(u8),
     Syscall,
     Trap,
+    /// Several real ones that belong together, see `float`.
+    Float(FloatOp, bool),
 }
 
 /// REX prefix for registers in the `reg` and `rm` positions, if one is needed.
@@ -252,13 +256,14 @@ impl Inst {
             },
             Inst::Syscall => vec![0x0f, 0x05],
             Inst::Trap => vec![0x0f, 0x0b],
+            Inst::Float(op, wide) => float::encode(op, wide).expect("an operation with something to do"),
         }
     }
 
     /// The instruction that these bytes begin with, and its length. `None` unless they
     /// are just what `encode` gives, so this cannot misread anything.
     pub fn decode(bytes: &[u8]) -> Option<(Inst, usize)> {
-        let i = read(bytes)?;
+        let i = read_float(bytes).or_else(|| read(bytes))?;
         let own = i.encode();
         bytes.starts_with(&own).then_some((i, own.len()))
     }
@@ -288,6 +293,13 @@ fn extending(size: u8, signed: bool) -> (bool, &'static [u8]) {
         (4, true) => (true, &[0x63]),
         _ => (true, &[0x8b]),
     }
+}
+
+/// None of these begins like another one, or like an instruction that is used alone.
+fn read_float(bytes: &[u8]) -> Option<Inst> {
+    let all = crate::float::ALL.into_iter().flat_map(|op| [(op, false), (op, true)]);
+    let mut fitting = all.filter(|(op, wide)| float::encode(*op, *wide).is_some_and(|own| bytes.starts_with(&own)));
+    fitting.next().map(|(op, wide)| Inst::Float(op, wide))
 }
 
 /// A guess at the instruction, which `decode` checks.

@@ -102,3 +102,38 @@ fn another_disassembler_agrees() {
         assert_eq!(ours, theirs, "{line}");
     }
 }
+
+/// Another disassembler has to see just these instructions in what stands for one operation.
+#[test]
+fn rows_for_floats_are_what_they_seem() {
+    use crate::float::{ALL, FloatOp::*};
+    let all: Vec<(Inst, Vec<u8>)> = ALL.into_iter().flat_map(|op| [(op, true), (op, false)]).filter_map(|(op, wide)| Some((Inst::Float(op, wide), float::encode(op, wide)?))).collect();
+    assert_eq!(all.len(), 24);
+    for (i, bytes) in &all {
+        assert_eq!(Inst::decode(bytes), Some((*i, bytes.len())));
+        // So the order in which they are looked for does not matter.
+        assert!(all.iter().all(|(j, other)| i == j || !bytes.starts_with(other)), "{i:?}");
+        for n in 0..bytes.len() {
+            assert_eq!(Inst::decode(&bytes[..n]).filter(|d| d.0 == *i), None);
+        }
+    }
+    let shown = |op, wide: bool| {
+        let file = format!("{}/target/tests/float{op:?}{wide}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::create_dir_all(format!("{}/target/tests", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        std::fs::write(&file, float::encode(op, wide).unwrap()).unwrap();
+        let out = Command::new("objdump").args(["-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", "--no-show-raw-insn", &file]).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let lines = text.lines().filter_map(|l| l.split_once(":\t")).map(|(at, what)| format!("{}: {}", at.trim(), what.split_whitespace().collect::<Vec<_>>().join(" ")));
+        lines.collect::<Vec<_>>().join("; ")
+    };
+    assert_eq!(shown(Sub, true), "0: movq xmm0,rax; 5: movq xmm1,rcx; a: subsd xmm0,xmm1; e: movq rax,xmm0");
+    assert_eq!(shown(Div, false), "0: movd xmm0,eax; 4: movd xmm1,ecx; 8: divss xmm0,xmm1; c: movd eax,xmm0");
+    assert_eq!(shown(AtMost, true), "0: movq xmm0,rax; 5: movq xmm1,rcx; a: cmplesd xmm0,xmm1; f: movq rax,xmm0; 14: and eax,0x1");
+    assert_eq!(shown(Less, false), "0: movd xmm0,eax; 4: movd xmm1,ecx; 8: cmpltss xmm0,xmm1; d: movd eax,xmm0; 11: and eax,0x1");
+    assert_eq!(shown(Convert, true), "0: movd xmm0,eax; 4: cvtss2sd xmm0,xmm0; 8: movq rax,xmm0");
+    assert_eq!(shown(Convert, false), "0: movq xmm0,rax; 5: cvtsd2ss xmm0,xmm0; 9: movd eax,xmm0");
+    assert_eq!(
+        shown(FromUnsigned, true),
+        "0: test rax,rax; 3: js 0xc; 5: cvtsi2sd xmm0,rax; a: jmp 0x21; c: mov rcx,rax; f: shr rax,1; 12: and ecx,0x1; 15: or rax,rcx; 18: cvtsi2sd xmm0,rax; 1d: addsd xmm0,xmm0; 21: movq rax,xmm0"
+    );
+}

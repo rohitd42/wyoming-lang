@@ -4,6 +4,7 @@ pub mod borrow;
 pub mod codegen;
 pub mod driver;
 pub mod elf;
+pub mod float;
 pub mod goals;
 pub mod interp;
 pub mod layout;

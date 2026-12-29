@@ -99,6 +99,7 @@ impl fmt::Display for Inst {
             Inst::CopyBytes => f.write_str("rep movs BYTE PTR [rdi],BYTE PTR [rsi]"),
             Inst::Fill(size) => write!(f, "rep stos {},{}", at(Mem::at(RDI, 0), size), RAX.part(size)),
             Inst::Syscall => f.write_str("syscall"),
+            Inst::Float(op, wide) => write!(f, "{op:?}{} rax,rcx", if wide { 64 } else { 32 }),
             Inst::Trap => f.write_str("ud2"),
         }
     }
