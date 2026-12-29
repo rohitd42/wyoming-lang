@@ -1,0 +1,69 @@
+// Copies its input to its output, with small letters made large, and proves that it does
+// so with all that it read.
+
+spec fn upper(b: int) -> int { if 97 <= b && b <= 122 { b - 32 } else { b } }
+
+/// What has been read since `from` is printed, in capitals.
+spec fn copied(read: Seq<int>, from: int, printed: Seq<int>, start: int) -> bool {
+    len(printed) - start == len(read) - from
+        && forall |i: int| 0 <= i && i < len(read) - from ==> printed[start + i] == upper(read[from + i])
+}
+
+/// The same goes for what comes next.
+lemma more(read: Seq<int>, from: int, printed: Seq<int>, start: int, r: Seq<int>, p: Seq<int>)
+    requires {
+        0 <= from && from <= len(read),
+        0 <= start && start <= len(printed),
+        copied(read, from, printed, start),
+        len(r) == len(p),
+        forall |i: int| 0 <= i && i < len(r) ==> p[i] == upper(r[i]),
+    }
+    ensures { copied(read ++ r, from, printed ++ p, start) }
+{
+}
+
+#[total]
+fn raise(b: u8) -> u8
+    ensures { result == upper(b) }
+{
+    if b >= 97 && b <= 122 { b - 32 } else { b }
+}
+
+#[total]
+fn raise_all(s: &mut [u8])
+    ensures { len(s.new) == len(s.old), forall |i: int| 0 <= i && i < len(s.old) ==> s.new[i] == upper(s.old[i]) }
+{
+    for k in 0..s.len()
+        invariant {
+            len(s) == len(s.old),
+            forall |i: int| 0 <= i && i < k ==> s[i] == upper(s.old[i]),
+            forall |i: int| k <= i && i < len(s) ==> s[i] == s.old[i],
+        }
+    {
+        s[k] = raise(s[k]);
+    }
+}
+
+#[io]
+#[never_panics]
+fn main()
+    ensures { copied(input.new, len(input.old), output.new, len(output.old)) }
+{
+    let mut buffer = [0u8; 4096];
+    loop
+        invariant {
+            len(input.old) <= len(input),
+            len(output.old) <= len(output),
+            copied(input, len(input.old), output, len(output.old)),
+        }
+    {
+        let n = read!(&mut buffer);
+        if n == 0 {
+            return;
+        }
+        proof { let read = buffer[0..n]; let before = input[0..len(input) - n]; let printed = output; }
+        raise_all(&mut buffer[..n]);
+        print!(&buffer[..n]);
+        proof { more(before, len(input.old), printed, len(output.old), read, buffer[0..n]); }
+    }
+}

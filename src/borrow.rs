@@ -79,7 +79,7 @@ pub fn live_in(p: &Program, f: &Function, b: &Block, starts: &[BTreeSet<Local>])
     let is_ref = |l: &Local| p.has_refs(&f.locals[*l].ty);
     match &b.end.1 {
         End::If(o, ..) | End::Switch(o, ..) | End::Print(o, _) => live.extend(operand_local(o).filter(is_ref)),
-        End::Call { args, to, .. } => {
+        End::Call { args, to, .. } | End::Act { args, to, .. } => {
             live.remove(to);
             live.extend(args.iter().filter_map(operand_local).filter(is_ref));
         }
@@ -147,7 +147,7 @@ fn block_step(p: &Program, f: &Function, b: &Block, start: &State, live: &[BTree
     (at.line, at.live) = (b.end.0, &live[b.stmts.len()]);
     match &b.end.1 {
         End::If(o, ..) | End::Switch(o, ..) | End::Print(o, _) => at.operand(o)?,
-        End::Call { args, to, .. } => {
+        End::Call { args, to, .. } | End::Act { args, to, .. } => {
             // Its memory is cleared before the call, so nothing may still need it.
             if at.s.maybe.contains(to) {
                 return at.fail("internal error: the result of a call goes to a local that is in use");

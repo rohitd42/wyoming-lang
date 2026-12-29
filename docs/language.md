@@ -45,6 +45,7 @@ is a sequence. They leave no trace in the executable.
 | `result` | what the function returns |
 | `x.old`, `x.new` | what `x: &mut T` leads to at the call, and when the borrow ends |
 | `output.old`, `output.new` | everything printed before and after, in `#[io]` functions |
+| `input.old`, `input.new` | everything read before and after, in `#[io]` functions |
 | `len(s)`, `s[i]`, `s[a..b]`, `s ++ t`, `[a, b]` | sequences |
 | `==>`, `forall \|i: int\| ..`, `exists \|i: int\| ..` | logic |
 | `x is Some` | which variant an enum holds |
@@ -90,6 +91,25 @@ fn length(r: Range) -> u32
     r.hi - r.lo
 }
 ```
+
+## Input and output
+
+`print!(bytes)` writes bytes. `read!(room)` waits for input, puts it at the start of a
+`&mut [u8]`, and gives how many bytes came. That may be any number up to the length, and
+is 0 at the end. If Linux cannot read or write, the program ends with exit code 74.
+
+```rust
+#[io]
+fn first() -> u8
+    ensures { len(input.new) > len(input.old) ==> result == input.new[len(input.old)] }
+{
+    let mut room = [0u8; 1];
+    let n = read!(&mut room);
+    room[0]
+}
+```
+
+[upper.wyo](../examples/upper.wyo) proves something about all of its input.
 
 ## References in values
 

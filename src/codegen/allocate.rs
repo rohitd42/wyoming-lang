@@ -150,6 +150,13 @@ pub fn allocate(p: &Program, f: &Function, pieces: &Pieces, skip: &BTreeSet<Loca
                 }
             }
             End::Print(..) => w.avoid(&after, &SHORT),
+            End::Act { to, .. } => {
+                let across: Vec<What> = after.iter().copied().filter(|x| !matches!(x, What::Word(l, _) if l == to)).collect();
+                w.avoid(&across, &SHORT);
+                for d in ws.of(*to) {
+                    across.iter().chain(&ws.of(*to)).for_each(|x| w.conflict(d, *x));
+                }
+            }
             End::Return if bulky_result => w.avoid(&ws.all(&reads), &[RSI, RDI]),
             _ => {}
         }
@@ -270,7 +277,7 @@ pub fn fixed(p: &Program, f: &Function, pieces: &Pieces) -> BTreeMap<Local, u64>
                 _ => {}
             }
         }
-        if let End::Call { to, .. } = &b.end.1 {
+        if let End::Call { to, .. } | End::Act { to, .. } = &b.end.1 {
             sets[*to] += 1;
         }
     }

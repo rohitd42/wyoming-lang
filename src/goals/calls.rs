@@ -3,9 +3,10 @@
 use super::*;
 
 impl Exec<'_> {
-    /// The meaning of names in a contract. `after` has the output at the end, for a
+    /// The meaning of names in a contract. `after` has what went in and
+    /// out up to the end, for a
     /// postcondition; there, what a mutable reference leads to has two values.
-    pub fn contract_env(&self, f: &Function, params: &[Val], result: Option<Val>, (before, after): (Term, Option<Term>)) -> Env {
+    pub fn contract_env(&self, f: &Function, params: &[Val], result: Option<Val>, (before, after): (Io, Option<Io>)) -> Env {
         let mut env = Env::new();
         for (l, v) in f.param_locals().zip(params) {
             let decl = &f.locals[l];
@@ -18,7 +19,11 @@ impl Exec<'_> {
         }
         if f.promises.io {
             let now = if after.is_some() { None } else { Some(before) };
-            env.insert("output".into(), Named { old: Some(before), now, new: after });
+            let mut add = |name: &str, of: fn(Io) -> Term| {
+                env.insert(name.into(), Named { old: Some(of(before)), now: now.map(of), new: after.map(of) });
+            };
+            add("output", |io| io.output);
+            add("input", |io| io.input);
         }
         env
     }
@@ -26,7 +31,7 @@ impl Exec<'_> {
     pub fn call(&mut self, s: &mut State, function: usize, args: &[Operand], to: Local) -> Res<()> {
         let g = &self.p.functions[function];
         let args: Vec<Val> = args.iter().map(|a| self.operand(s, a)).collect();
-        let before = s.output;
+        let before = s.io;
         let env = self.contract_env(g, &args, None, (before, None));
         for r in &g.contract.requires {
             let claim = self.specs.formula(r, &env)?;
@@ -41,11 +46,32 @@ impl Exec<'_> {
         }
         let result = self.unknown(s, &g.name, &g.locals[RESULT].ty);
         if g.promises.io {
-            s.output = fresh("output", Sort::seq(Sort::Int));
+            s.io = Io::unknown();
         }
-        let env = self.contract_env(g, &args, Some(result), (before, Some(s.output)));
+        let env = self.contract_env(g, &args, Some(result), (before, Some(s.io)));
         for e in &g.contract.ensures {
             s.learn(self.specs.formula(e, &env)?);
+        }
+        self.store(s, &to.into(), result);
+        Ok(())
+    }
+
+    /// What the runtime does.
+    pub fn act(&mut self, s: &mut State, act: Act, args: &[Operand], to: Local) -> Res<()> {
+        let args: Vec<Val> = args.iter().map(|a| self.operand(s, a)).collect();
+        let mut result = self.unknown(s, "", &self.f.locals[to].ty);
+        match act {
+            Act::Read => {
+                let Val { now, end: Some(end) } = args[0] else { return err(self.line, "internal error: reading into nothing") };
+                result.now = fresh("read", Sort::Int);
+                let n = result.now;
+                s.learn(le(int(0), n));
+                s.learn(le(n, len(now)));
+                // The rest stays as it is.
+                let i = var("i'0", Sort::Int);
+                s.learn(forall(i, implies(and(le(n, i), lt(i, len(end))), eq(get(end, i), get(now, i)))));
+                s.io.input = append(s.io.input, take(end, n));
+            }
         }
         self.store(s, &to.into(), result);
         Ok(())

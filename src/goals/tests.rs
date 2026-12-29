@@ -110,3 +110,17 @@ fn types_with_invariants_and_variants() {
         fn or(o: Option<u8>, d: u8) -> u8 ensures {{ o is None ==> result == d }} {{ match o {{ Some(x) => x, None => d }} }}"));
     yes(&format!("{option} fn bump(o: &mut Option<u8>) ensures {{ o.old is None ==> o.new is None }} {{ match o {{ Some(x) => {{ *x = 1; }} None => {{}} }} }}"));
 }
+
+#[test]
+fn input_is_whatever_arrives() {
+    yes("#[io] fn f(b: &mut [u8]) -> usize ensures { result <= len(b.old), input.new == input.old ++ b.new[0..result] } { read!(b) }");
+    yes("#[io] fn f() -> u8 { let mut b = [7u8, 8]; let n = read!(&mut b); if n == 1 { proof { assert { b[1] == 8 } } } b[0] }");
+    yes("#[io] fn f(b: &mut [u8]) ensures { len(b.new) == len(b.old) } { let n = read!(b); let m = read!(&mut b[n..]); }");
+    no("#[io] fn f() { let mut b = [7u8, 8]; let n = read!(&mut b); proof { assert { b[0] == 7 } } }", "assert");
+    no("#[io] fn f() { let mut b = [7u8, 8]; let n = read!(&mut b); proof { assert { n > 0 } } }", "assert");
+    no("#[io] fn f() { let mut b = [7u8, 8]; let n = read!(&mut b); let m = read!(&mut b); proof { assert { n == m } } }", "assert");
+    no("#[io] fn f() ensures { input.new == input.old } { let mut b = [0u8; 4]; let n = read!(&mut b); }", "ensures");
+    no("fn f() { let mut b = [0u8; 4]; let n = read!(&mut b); }", "#[io]");
+    // A loop forgets about it as well.
+    no("#[io] fn f(k: u8) ensures { input.new == input.old } { let mut b = [0u8; 4]; for i in 0..k { let n = read!(&mut b); } }", "ensures");
+}

@@ -113,6 +113,7 @@ pub enum Kind {
     /// Tested at run time.
     Assert(Sub),
     Print(Sub),
+    Read(Sub),
     Closure(Rc<Closure>),
     // Only in specifications.
     Forall(String, TyExpr, Sub),

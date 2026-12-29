@@ -19,10 +19,10 @@ pub use promises::promises;
 
 use crate::borrow::{Certificate, live_in};
 use crate::logic::*;
-use crate::mir::{End, Function, Local, Named as Name, Operand, Place, Program, Proj, RESULT, Rvalue, Scope, Stmt, Ty};
+use crate::mir::{Act, End, Function, Local, Named as Name, Operand, Place, Program, Proj, RESULT, Rvalue, Scope, Stmt, Ty};
 use crate::spec::{Env, Named, Obligation, Specs, bytes};
 use crate::syntax::{Res, UnOp, err};
-use state::{State, Val};
+use state::{Io, State, Val};
 use std::collections::BTreeSet;
 
 const MAX_PATHS: usize = 4000;
@@ -35,9 +35,9 @@ pub struct Exec<'a> {
     id: usize,
     f: &'a Function,
     c: &'a Certificate,
-    /// The parameters at the start, and the output so far.
+    /// The parameters at the start, and what went in and out before.
     entry: Vec<Val>,
-    output: Term,
+    io: Io,
     measure: Option<Term>,
     line: u32,
     out: Vec<Obligation>,
@@ -47,15 +47,15 @@ pub struct Exec<'a> {
 pub fn goals(specs: &Specs, id: usize, c: &Certificate) -> Res<Vec<Obligation>> {
     let p = &specs.module.program;
     let f = &p.functions[id];
-    let output = fresh("output", Sort::seq(Sort::Int));
-    let mut x = Exec { specs, p, id, f, c, entry: vec![], output, measure: None, line: f.line, out: vec![] };
-    let mut start = State { locals: vec![None; f.locals.len()], output, ..State::default_with(output) };
+    let io = Io::unknown();
+    let mut x = Exec { specs, p, id, f, c, entry: vec![], io, measure: None, line: f.line, out: vec![] };
+    let mut start = State { locals: vec![None; f.locals.len()], ..State::default_with(io) };
     for l in f.param_locals() {
         let v = x.unknown(&mut start, &f.locals[l].name, &f.locals[l].ty);
         start.locals[l] = Some(v);
         x.entry.push(v);
     }
-    let env = x.contract_env(f, &x.entry, None, (output, None));
+    let env = x.contract_env(f, &x.entry, None, (io, None));
     for r in &f.contract.requires {
         start.learn(specs.formula(r, &env)?);
     }
@@ -113,7 +113,8 @@ impl Exec<'_> {
             })
             .collect();
         if self.f.promises.io {
-            env.insert("output".into(), Named { old: Some(self.output), now: Some(s.output), new: None });
+            env.insert("output".into(), Named { old: Some(self.io.output), now: Some(s.io.output), new: None });
+            env.insert("input".into(), Named { old: Some(self.io.input), now: Some(s.io.input), new: None });
         }
         env
     }
@@ -165,13 +166,17 @@ impl Exec<'_> {
             }
             End::Print(what, next) => {
                 let what = self.operand(&mut s, what).now;
-                s.output = append(s.output, what);
+                s.io.output = append(s.io.output, what);
+                todo.push((*next, s));
+            }
+            End::Act { act, args, to, next } => {
+                self.act(&mut s, *act, args, *to)?;
                 todo.push((*next, s));
             }
             End::Return => {
                 let none = BTreeSet::from([RESULT]);
                 self.finish_borrows(&mut s, &none);
-                let env = self.contract_env(f, &self.entry, s.locals[RESULT], (self.output, Some(s.output)));
+                let env = self.contract_env(f, &self.entry, s.locals[RESULT], (self.io, Some(s.io)));
                 for e in &f.contract.ensures {
                     let claim = self.specs.formula(e, &env)?;
                     self.line = e.line;

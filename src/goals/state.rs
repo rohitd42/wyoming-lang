@@ -23,7 +23,20 @@ pub struct Round {
     pub head: usize,
     pub measure: Option<Term>,
     pub locals: Vec<Option<Val>>,
+    pub io: Io,
+}
+
+/// All bytes that went in and out since the program started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Io {
+    pub input: Term,
     pub output: Term,
+}
+impl Io {
+    pub fn unknown() -> Io {
+        let [input, output] = ["input", "output"].map(|n| fresh(n, Sort::seq(Sort::Int)));
+        Io { input, output }
+    }
 }
 
 #[derive(Clone)]
@@ -31,8 +44,7 @@ pub struct State {
     pub locals: Vec<Option<Val>>,
     pub facts: Vec<Term>,
     pub ghosts: HashMap<u32, Term>,
-    /// All bytes printed since the program started.
-    pub output: Term,
+    pub io: Io,
     /// References whose final value has been settled.
     pub finished: BTreeSet<Local>,
     /// The loops around.
@@ -42,8 +54,8 @@ pub struct State {
 }
 
 impl State {
-    pub fn default_with(output: Term) -> State {
-        State { locals: vec![], facts: vec![], ghosts: HashMap::new(), output, finished: BTreeSet::new(), loops: vec![], discriminants: HashMap::new() }
+    pub fn default_with(io: Io) -> State {
+        State { locals: vec![], facts: vec![], ghosts: HashMap::new(), io, finished: BTreeSet::new(), loops: vec![], discriminants: HashMap::new() }
     }
     pub fn learn(&mut self, fact: Term) {
         if fact != boolean(true) && !self.facts.contains(&fact) {

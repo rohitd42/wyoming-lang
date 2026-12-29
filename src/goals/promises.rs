@@ -39,6 +39,7 @@ pub fn promises(p: &Program, f: &Function) -> Res<()> {
                 };
                 return err(line, format!("'{}' promises '{missing}', but calls '{}' which does not", f.name, g.name));
             }
+            End::Act { act: Act::Read, .. } if !f.promises.io => return err(line, format!("'{}' reads, so it has to say so with '#[io]'", f.name)),
             End::Print(..) if !f.promises.io => return err(line, format!("'{}' prints, so it has to say so with '#[io]'", f.name)),
             _ => {}
         }

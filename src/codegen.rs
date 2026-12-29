@@ -15,7 +15,7 @@ mod tests;
 use crate::layout::{Home, MAX_FRAME, chunks, homes, is_bulky};
 use crate::lift::{Cell, Cut};
 use crate::llvm::{Word, signature, words};
-use crate::mir::{End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Ty};
+use crate::mir::{Act, End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Ty};
 use crate::pieces::{Pieces, What, usual_cuts};
 use crate::same::SMALL;
 use crate::syntax::{Res, err};
@@ -27,6 +27,7 @@ use std::rc::Rc;
 pub enum Target {
     Function(usize),
     Print,
+    Read,
     Panic,
 }
 
@@ -655,6 +656,10 @@ impl Generator<'_> {
                 self.all_at_once(vec![(Cell::Register(RDI), Source::Cell(a)), (Cell::Register(RSI), Source::Cell(n))]);
                 self.out.items.extend([Item::Call(Target::Print), Item::Jump(*next)]);
             }
+            End::Act { act, args, to, next } => {
+                self.act(*act, args, *to);
+                self.out.items.push(Item::Jump(*next));
+            }
             End::Return => {
                 let result = Operand::Copy(RESULT.into());
                 match (self.result, self.spots[RESULT]) {
@@ -678,6 +683,17 @@ impl Generator<'_> {
             }
             End::Panic => self.out.items.push(Item::Call(Target::Panic)),
             End::Unreachable => self.put(Inst::Trap),
+        }
+    }
+
+    fn act(&mut self, act: Act, args: &[Operand], to: Local) {
+        match act {
+            Act::Read => {
+                let (a, n) = self.pair(&args[0]);
+                self.all_at_once(vec![(Cell::Register(RDI), Source::Cell(a)), (Cell::Register(RSI), Source::Cell(n))]);
+                self.out.items.push(Item::Call(Target::Read));
+                self.assign(&to.into(), RAX);
+            }
         }
     }
 

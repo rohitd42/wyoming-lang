@@ -181,6 +181,14 @@ pub enum Stmt {
     Proof(Rc<Vec<ProofStmt>>, Scope, u32),
 }
 
+/// What the runtime does for a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// Fills the first part of some bytes from the standard input, and gives its length.
+    /// That is zero at the end of the input, and if there is no room.
+    Read,
+}
+
 #[derive(Clone, Debug)]
 pub enum End {
     Goto(usize),
@@ -189,6 +197,7 @@ pub enum End {
     Call { function: usize, args: Vec<Operand>, to: Local, next: usize },
     /// Writes bytes to the standard output.
     Print(Operand, usize),
+    Act { act: Act, args: Vec<Operand>, to: Local, next: usize },
     Return,
     Panic,
     /// Control cannot get here, or this faults.
@@ -198,7 +207,7 @@ pub enum End {
 impl End {
     pub fn successors(&self) -> Vec<usize> {
         match self {
-            End::Goto(b) | End::Print(_, b) | End::Call { next: b, .. } => vec![*b],
+            End::Goto(b) | End::Print(_, b) | End::Call { next: b, .. } | End::Act { next: b, .. } => vec![*b],
             End::If(_, a, b) => vec![*a, *b],
             End::Switch(_, cases, other) => cases.iter().map(|c| c.1).chain([*other]).collect(),
             End::Return | End::Panic | End::Unreachable => vec![],

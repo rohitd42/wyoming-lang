@@ -120,7 +120,7 @@ Programs that use these are refused, never accepted with a weaker meaning:
 - the heap, `unsafe`, threads, `async`, floats and modules
 - mutable references inside structs or enums, references to references, and names for
   lifetimes: what a function returns borrows all that its arguments borrow
-- input, and output other than `print!`
+- input and output other than `read!` and `print!`, which use the standard ones
 - closures that capture values that are not `Copy`
 - code that runs on drop
 

@@ -20,13 +20,17 @@ const HEADERS: usize = 64 + 3 * 56;
 const PANIC_TEXT: &[u8] = b"the program panicked\n";
 /// Exit codes, the first one as in Rust.
 pub const PANICKED: u64 = 101;
-pub const CANNOT_WRITE: u64 = 74;
+pub const NO_IO: u64 = 74;
+
+/// What Linux returns when a signal came first.
+const INTERRUPTED: i32 = -4;
 
 pub struct Executable {
     pub file: Vec<u8>,
     /// Where each function starts, and where the next one does.
     pub functions: Vec<(u64, u64)>,
     pub print: u64,
+    pub read: u64,
     pub panic: u64,
     /// For each function, where its constants are and their lengths.
     pub constants: Vec<Vec<(u64, u64)>>,
@@ -92,18 +96,30 @@ fn print() -> Vec<Item> {
     let mut out: Vec<Item> = vec![Inst::Move(from, RDI).into(), Inst::Move(left, RSI).into(), Item::Label(again)];
     out.extend([Inst::With(Alu::Compare, left, 0, true).into(), Item::Branch(Cond::Equal, done)]);
     out.extend([Inst::Set(RDI, 1), Inst::Move(RSI, from), Inst::Move(RDX, left), Inst::Set(RAX, 1), Inst::Syscall].map(Item::from));
-    const INTERRUPTED: i32 = -4;
     out.extend([Inst::With(Alu::Compare, RAX, INTERRUPTED, true).into(), Item::Branch(Cond::Equal, again)]);
     out.extend([Inst::With(Alu::Compare, RAX, 0, true).into(), Item::Branch(Cond::LessEqual, fail)]);
     out.extend([Inst::Binary(Alu::Add, from, RAX, true).into(), Inst::Binary(Alu::Sub, left, RAX, true).into(), Item::Jump(again)]);
     out.extend([Item::Label(done), Inst::Return.into(), Item::Label(fail)]);
-    out.extend(exit(CANNOT_WRITE));
+    out.extend(exit(NO_IO));
+    out
+}
+
+/// Reads at most `rsi` bytes to `rdi`, and gives how many in `rax`. If that fails, the
+/// process ends.
+fn read() -> Vec<Item> {
+    let (to, room) = (Reg(8), Reg(9));
+    let (again, fail) = (0, 1);
+    let mut out: Vec<Item> = vec![Inst::Move(to, RDI).into(), Inst::Move(room, RSI).into(), Item::Label(again)];
+    out.extend([Inst::Set(RDI, 0), Inst::Move(RSI, to), Inst::Move(RDX, room), Inst::Set(RAX, 0), Inst::Syscall].map(Item::from));
+    out.extend([Inst::With(Alu::Compare, RAX, INTERRUPTED, true).into(), Item::Branch(Cond::Equal, again)]);
+    out.extend([Inst::With(Alu::Compare, RAX, 0, true).into(), Item::Branch(Cond::Less, fail), Inst::Return.into(), Item::Label(fail)]);
+    out.extend(exit(NO_IO));
     out
 }
 
 pub fn executable(codes: &[Code], main: usize) -> Executable {
     let length = |items: &[Item]| assemble(items, 0, &|_| 0).0.len() as u64;
-    let runtime = [start(main), panic(), print()];
+    let runtime = [start(main), panic(), print(), read()];
     let mut starts = vec![];
     let mut at = BASE + PAGE;
     for items in runtime.iter().chain(codes.iter().map(|c| &c.items)) {
@@ -128,21 +144,22 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
         constants.push(own);
     }
 
-    let (panic, print, functions) = (starts[1], starts[2], &starts[3..]);
+    let (panic, print, read, functions) = (starts[1], starts[2], starts[3], &starts[runtime.len()..]);
     let mut text = vec![];
     let mut cuts = vec![];
     for (k, items) in runtime.iter().chain(codes.iter().map(|c| &c.items)).enumerate() {
         let find = |i: &Item| match i {
             Item::Call(Target::Function(f)) => functions[*f],
             Item::Call(Target::Print) => print,
+            Item::Call(Target::Read) => read,
             Item::Call(Target::Panic) => panic,
-            Item::Constant(_, n) => if k < 3 { data } else { constants[k - 3][*n].0 },
+            Item::Constant(_, n) => if k < runtime.len() { data } else { constants[k - runtime.len()][*n].0 },
             _ => unreachable!(),
         };
         let (bytes, labels) = assemble(items, starts[k], &find);
         text.extend(bytes);
-        if k >= 3 {
-            cuts.push(codes[k - 3].cuts.iter().map(|c| Cut { address: labels[&c.block], ..c.clone() }).collect());
+        if k >= runtime.len() {
+            cuts.push(codes[k - runtime.len()].cuts.iter().map(|c| Cut { address: labels[&c.block], ..c.clone() }).collect());
         }
     }
 
@@ -152,7 +169,7 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
     file.resize((data - BASE) as usize, 0);
     file.extend(&bytes);
     let ends = functions[1..].iter().copied().chain([text_end]);
-    Executable { file, functions: functions.iter().copied().zip(ends).collect(), print, panic, constants, regions: codes.iter().map(|c| c.regions.clone()).collect(), owners: codes.iter().map(|c| c.owners.clone()).collect(), cuts }
+    Executable { file, functions: functions.iter().copied().zip(ends).collect(), print, read, panic, constants, regions: codes.iter().map(|c| c.regions.clone()).collect(), owners: codes.iter().map(|c| c.owners.clone()).collect(), cuts }
 }
 
 fn header(entry: u64, text: u64, data: u64, size: u64) -> Vec<u8> {

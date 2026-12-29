@@ -41,6 +41,35 @@ fn search() {
 fn words() {
     example("words", "a\nsmall\nlanguage\nfor\nthe\nhigh\nplains\n");
 }
+/// Runs a program with this input, and gives its exit code and output.
+fn with_input(run: &mut Command, input: &[u8]) -> (Option<i32>, Vec<u8>) {
+    use std::io::Write;
+    let mut child = run.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut to = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || to.write_all(&input));
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    (out.status.code(), out.stdout)
+}
+#[test]
+fn upper() {
+    let exe = dir("examples").join("upper");
+    let (code, text) = wyo(&["build", "examples/upper.wyo", "-o", exe.to_str().unwrap()]);
+    assert_eq!(code, 0, "{text}");
+    // Larger than its buffer and than a pipe.
+    for size in [0, 1, 4096, 300_001] {
+        let text: Vec<u8> = (0..size).map(|i| (i * 7 % 251) as u8).collect();
+        let expected = (Some(0), text.to_ascii_uppercase());
+        assert_eq!(with_input(&mut Command::new(&exe), &text), expected);
+        if size < 10_000 {
+            assert_eq!(with_input(Command::new(env!("CARGO_BIN_EXE_wyo")).args(["run", "examples/upper.wyo"]).current_dir(env!("CARGO_MANIFEST_DIR")), &text), expected);
+        }
+    }
+    // Nothing can be read from a folder, and that is not the same as the end.
+    let out = Command::new(&exe).stdin(std::fs::File::open("/").unwrap()).output().unwrap();
+    assert_eq!((out.status.code(), out.stdout.len()), (Some(74), 0));
+}
 #[test]
 fn sort() {
     example("sort", "11234569\n");

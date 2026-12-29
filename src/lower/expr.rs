@@ -3,7 +3,7 @@
 use super::body::Cx;
 use super::matching::Joined;
 use super::*;
-use crate::mir::{End, I32, Named, Operand, Place, Proj, Rvalue, U8, USIZE};
+use crate::mir::{Act, End, I32, Named, Operand, Place, Proj, Rvalue, U8, USIZE};
 use crate::syntax::BinOp;
 
 /// Whether evaluating this changes nothing and cannot panic, so that it does not matter
@@ -197,9 +197,24 @@ impl Cx<'_> {
                 self.go_on_in(next);
                 unit
             }
+            Kind::Read(x) => {
+                let bytes = Ty::Ref(true, Rc::new(Ty::Slice(Rc::new(Ty::Int(U8)))));
+                let (x, ty) = self.expr(x, Some(&bytes))?;
+                let x = self.lend(x, &ty)?;
+                let x = self.coerce(x, ty, &bytes)?;
+                Ok(self.act(Act::Read, vec![x], Ty::Int(USIZE)))
+            }
             Kind::Closure(c) => self.closure(c),
             Kind::Forall(..) | Kind::Exists(..) | Kind::Is(..) => self.fail("this only makes sense in contracts and proofs"),
         }
+    }
+
+    pub fn act(&mut self, act: Act, args: Vec<Operand>, ty: Ty) -> Value {
+        let to = self.local("", ty.clone(), true);
+        let next = self.new_block();
+        self.end(End::Act { act, args, to, next });
+        self.go_on_in(next);
+        (self.used(to), ty)
     }
 
     pub fn condition(&mut self, c: &Expr) -> Res<Operand> {

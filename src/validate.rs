@@ -70,7 +70,8 @@ fn fine(p: &Program) -> Vec<String> {
         // Constants are in memory of their own, that nobody hands out as something else.
         "pointers from the caller do not point into global variables".into(),
     ];
-    let mut names: Vec<String> = (0..p.functions.len()).map(|id| Names::Numbered.of(p, id)).collect();
+    let mut names = vec!["read".to_string()];
+    names.extend((0..p.functions.len()).map(|id| Names::Numbered.of(p, id)));
     names.extend((0..p.functions.iter().map(|f| f.blocks.len()).max().unwrap_or(0)).map(pieces::name));
     names.extend([LARGE_COPY.into(), LARGE_FILL.into()].into_iter().chain([2, 4, 8].map(llvm::repeat_name)));
     out.extend(names.iter().map(|n| format!("{n} does the same when either side calls it")));

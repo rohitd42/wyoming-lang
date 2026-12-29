@@ -306,7 +306,7 @@ impl Lowerer {
         let ret = self.ty(f.line, &f.ret, &subst)?;
         let mut locals = vec![Decl { name: "result".into(), ty: ret, mutable: true }];
         for p in &f.params {
-            if p.name == "result" || locals.iter().any(|l| l.name == p.name) {
+            if ["result", "output", "input"].contains(&p.name.as_str()) || locals.iter().any(|l| l.name == p.name) {
                 return err(f.line, format!("'{}' cannot be the name of a parameter here", p.name));
             }
             locals.push(Decl { name: p.name.clone(), ty: self.ty(f.line, &p.ty, &subst)?, mutable: p.mutable });

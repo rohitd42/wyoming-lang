@@ -103,7 +103,7 @@ pub fn usual_cuts(f: &Function) -> BTreeSet<usize> {
         let end = &f.blocks[b].end.1;
         for n in end.successors() {
             before[n] += 1;
-            if before[n] > 1 || length[b] > MAX_WEIGHT / 2 || matches!(end, End::Call { .. } | End::Print(..)) {
+            if before[n] > 1 || length[b] > MAX_WEIGHT / 2 || matches!(end, End::Call { .. } | End::Act { .. } | End::Print(..)) {
                 cuts.insert(n);
             }
             if seen.insert(n) {
@@ -185,7 +185,7 @@ pub fn backwards(s: &Stmt, homes: &[Home], now: &mut BTreeSet<Local>) {
 pub fn backwards_end(end: &End, homes: &[Home], now: &mut BTreeSet<Local>) {
     match end {
         End::If(o, ..) | End::Switch(o, ..) | End::Print(o, _) => operand(o, now),
-        End::Call { args, to, .. } => {
+        End::Call { args, to, .. } | End::Act { args, to, .. } => {
             set(*to, homes, now);
             args.iter().for_each(|o| operand(o, now));
         }

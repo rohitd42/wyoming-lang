@@ -162,6 +162,12 @@ impl Lifter<'_> {
             self.forget(&PRESERVED);
             return Ok(());
         }
+        if to == self.e.read {
+            let (into, n) = (self.pointer(RDI)?, self.number(RSI)?);
+            let v = llvm::read(&mut self.w, into, n);
+            self.forget(&PRESERVED);
+            return self.write(RAX, Kind::Number, v);
+        }
         let id = self.e.functions.iter().position(|f| f.0 == to).ok_or("a call to something that is no function")?;
         let callee = &self.p.functions[id];
         let (takes, gives) = signature(callee);

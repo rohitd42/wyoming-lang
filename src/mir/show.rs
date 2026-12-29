@@ -55,6 +55,7 @@ impl Program {
                     writeln!(out, "    switch {v} [{}] else bb{other}", cases.join(", "))
                 }
                 End::Call { function, args, to, next } => writeln!(out, "    _{to} = {}({}) then bb{next}", self.functions[*function].name, list(args)),
+                End::Act { act, args, to, next } => writeln!(out, "    _{to} = {act:?}({}) then bb{next}", list(args)),
                 End::Print(v, b) => writeln!(out, "    print {v} then bb{b}"),
                 End::Return => writeln!(out, "    return"),
                 End::Panic => writeln!(out, "    panic"),

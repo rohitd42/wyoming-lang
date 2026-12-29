@@ -7,7 +7,7 @@ mod tests;
 mod value;
 
 use crate::layout::{Home, builds_in_place, homes, is_bulky, symbol};
-use crate::mir::{End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
+use crate::mir::{Act, End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
 use crate::pieces::{self, Pieces, What};
 use crate::ssa::{Value, Writer};
 use crate::syntax::{BinOp, UnOp};
@@ -89,7 +89,7 @@ pub fn result_type(gives: &[Word]) -> String {
 /// `declare` lines for functions, and what else both translations may call.
 pub fn declarations(p: &Program, names: Names, which: impl Iterator<Item = usize>) -> String {
     let mut out = String::from(
-        "@stdout = external global ptr\ndeclare i64 @fwrite(ptr, i64, i64, ptr)\ndeclare void @abort() noreturn\n\
+        "@stdout = external global ptr\ndeclare i64 @fwrite(ptr, i64, i64, ptr)\ndeclare void @abort() noreturn\ndeclare i64 @read(i32, ptr, i64)\n\
          declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\ndeclare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n",
     );
     for name in ["sadd", "uadd", "ssub", "usub", "smul", "umul"] {
@@ -121,6 +121,10 @@ pub fn constant(name: &str, bytes: &[u8]) -> String {
 pub fn print(w: &mut Writer, address: Value, length: Value) {
     let to = code!(w, "load ptr, ptr @stdout");
     code!(w, "call i64 @fwrite(ptr ", address, ", i64 1, i64 ", length, ", ptr ", to, ")");
+}
+/// Gives how many bytes were read. The runtime ends the process if that fails.
+pub fn read(w: &mut Writer, address: Value, length: Value) -> Value {
+    code!(w, "call i64 @read(i32 0, ptr ", address, ", i64 ", length, ")")
 }
 pub fn panic(w: &mut Writer) {
     effect!(w, "call void @abort() noreturn");

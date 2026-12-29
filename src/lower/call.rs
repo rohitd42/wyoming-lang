@@ -217,7 +217,7 @@ impl Cx<'_> {
     }
 
     /// A mutable reference in a variable is lent to a call, not given away.
-    fn lend(&mut self, v: Operand, ty: &Ty) -> Res<Operand> {
+    pub fn lend(&mut self, v: Operand, ty: &Ty) -> Res<Operand> {
         match v {
             Operand::Move(l) if ty.is_mut_ref() && !self.f.locals[l].name.is_empty() => {
                 Ok(Operand::Move(self.temp(ty.clone(), Rvalue::Ref(true, Place::from(l).then(Proj::Deref)))))

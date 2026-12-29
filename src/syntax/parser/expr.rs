@@ -276,7 +276,7 @@ impl Parser {
                 let body = sub(self.expr()?);
                 if word == "forall" { Kind::Forall(name, ty, body) } else { Kind::Exists(name, ty, body) }
             }
-            "panic" | "assert" | "print" if self.is("!") => {
+            "panic" | "assert" | "print" | "read" if self.is("!") => {
                 self.at += 1;
                 self.expect("(")?;
                 let mut args = self.arguments()?;
@@ -284,6 +284,7 @@ impl Parser {
                     ("panic", 0) => Kind::Panic,
                     ("assert", 1) => Kind::Assert(sub(args.remove(0))),
                     ("print", 1) => Kind::Print(sub(args.remove(0))),
+                    ("read", 1) => Kind::Read(sub(args.remove(0))),
                     _ => return err(line, format!("wrong number of arguments for {word}!")),
                 }
             }

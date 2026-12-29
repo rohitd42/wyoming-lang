@@ -242,6 +242,15 @@ impl Translator<'_> {
                 print(&mut self.w, address, n);
                 self.w.goto(blocks[*next]);
             }
+            End::Act { act, args, to, next } => {
+                let args: Vec<Got> = args.iter().map(|a| self.operand(a)).collect();
+                let v = match (act, args.as_slice()) {
+                    (Act::Read, [Got::Pair(a, n)]) => Got::Word(read(&mut self.w, a.clone(), n.clone())),
+                    _ => unreachable!("the runtime cannot do this"),
+                };
+                self.assign(&(*to).into(), v);
+                self.w.goto(blocks[*next]);
+            }
             End::Return => {
                 let ty = self.f.locals[RESULT].ty.clone();
                 match self.local(RESULT) {

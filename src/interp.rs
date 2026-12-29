@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub mod tests;
 
-use crate::mir::{End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
+use crate::mir::{Act, End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
 use crate::syntax::{BinOp, UnOp};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +46,8 @@ pub struct Machine<'a> {
     /// The first one holds constants and arguments from outside.
     frames: Vec<Vec<Option<Value>>>,
     pub output: Vec<u8>,
+    /// Where input comes from. Without it there is none.
+    pub input: Box<dyn std::io::Read>,
     /// How many blocks may still run.
     pub fuel: u64,
     line: u32,
@@ -60,7 +62,7 @@ enum Target<'a> {
 
 impl<'a> Machine<'a> {
     pub fn new(p: &'a Program, fuel: u64) -> Machine<'a> {
-        Machine { p, frames: vec![vec![]], output: vec![], fuel, line: 0 }
+        Machine { p, frames: vec![vec![]], output: vec![], input: Box::new(std::io::empty()), fuel, line: 0 }
     }
 
     /// Stores a value and gives a reference to it.
@@ -186,6 +188,12 @@ impl<'a> Machine<'a> {
                     self.frames.last_mut().unwrap()[*to] = Some(v);
                     *next
                 }
+                End::Act { act, args, to, next } => {
+                    let args = args.iter().map(|a| self.operand(a)).collect::<Run<Vec<_>>>()?;
+                    let v = self.act(*act, args)?;
+                    self.store(&(*to).into(), v)?;
+                    *next
+                }
                 End::Print(x, next) => {
                     let x = self.operand(x)?;
                     let Value::Seq(bytes) = self.load(&x)? else { return self.fault("these are not bytes") };
@@ -200,6 +208,25 @@ impl<'a> Machine<'a> {
                 End::Panic => return Err(Stop::Panic),
                 End::Unreachable => return self.fault("control got to a place it should not"),
             }
+        }
+    }
+
+    fn act(&mut self, act: Act, args: Vec<Value>) -> Run<Value> {
+        match (act, args.as_slice()) {
+            (Act::Read, [Value::Ref(p)]) => {
+                let mut bytes = vec![0; self.length(p)?];
+                let Ok(n) = self.input.read(&mut bytes) else { return self.fault("the input cannot be read") };
+                self.at(p, |t| {
+                    let vs = match t {
+                        Target::Many(vs) => vs,
+                        Target::One(Value::Seq(vs)) => vs,
+                        Target::One(_) => unreachable!("this has a length"),
+                    };
+                    vs.iter_mut().zip(&bytes[..n]).for_each(|(v, b)| *v = Value::Int(i128::from(*b)));
+                })?;
+                Ok(Value::Int(n as i128))
+            }
+            _ => self.fault("the runtime cannot do this"),
         }
     }
 

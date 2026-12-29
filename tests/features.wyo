@@ -169,6 +169,9 @@ fn views() {
     let texts = [v.of, "xy"];
     show((texts[1][1] as i64) + (hold(v.of, texts[1], true).len() as i64));
     show(hold(&p, &q, false).y);
+    // There is no input in these tests.
+    let mut bytes = [5u8; 3];
+    show((read!(&mut bytes[1..]) as i64) + (bytes[2] as i64));
 }
 
 #[io]

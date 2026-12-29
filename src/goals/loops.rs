@@ -1,6 +1,6 @@
 //! Loops, which only rely on their invariants.
 
-use super::state::Round;
+use super::state::{Io, Round};
 use super::*;
 use crate::mir::Loop;
 use std::collections::BTreeMap;
@@ -24,8 +24,8 @@ impl Exec<'_> {
             let changes = self.changes(b);
             let same = |l: Local| changes.contains_key(&l) || s.locals[l].is_none() || s.locals[l] == before.locals[l];
             let through = |l: Local| changes.get(&l) != Some(&Change::Through) || s.locals[l].map(|v| v.end) == before.locals[l].map(|v| v.end);
-            let output = self.writes(b) || s.output == before.output;
-            if !output || !(0..s.locals.len()).all(|l| same(l) && through(l)) {
+            let io = self.does_io(b) || s.io == before.io;
+            if !io || !(0..s.locals.len()).all(|l| same(l) && through(l)) {
                 return err(head.line, "internal error: this loop changes more than was thought");
             }
             if let (Some(old), Some(new)) = (before.measure, self.loop_measure(s, head)?) {
@@ -57,21 +57,21 @@ impl Exec<'_> {
                 s.locals[l] = None;
             }
         }
-        if self.writes(b) {
-            s.output = fresh("output", Sort::seq(Sort::Int));
+        if self.does_io(b) {
+            s.io = Io::unknown();
         }
         self.invariants(s, head, None)?;
         let measure = self.loop_measure(s, head)?;
         if measure.is_none() && self.f.promises.total {
             return err(head.line, "in a total function every loop needs a 'decreases'");
         }
-        s.loops.push(Round { head: b, measure, locals: s.locals.clone(), output: s.output });
+        s.loops.push(Round { head: b, measure, locals: s.locals.clone(), io: s.io });
         Ok(true)
     }
 
-    fn writes(&self, head: usize) -> bool {
+    fn does_io(&self, head: usize) -> bool {
         self.inside(head).iter().any(|i| match self.f.blocks[*i].end.1 {
-            End::Print(..) => true,
+            End::Print(..) | End::Act { act: Act::Read, .. } => true,
             End::Call { function, .. } => self.p.functions[function].promises.io,
             _ => false,
         })
@@ -150,7 +150,7 @@ impl Exec<'_> {
                     Stmt::Dead(_) | Stmt::Proof(..) => {}
                 }
             }
-            if let End::Call { to, .. } = self.f.blocks[b].end.1 {
+            if let End::Call { to, .. } | End::Act { to, .. } = self.f.blocks[b].end.1 {
                 add(&to.into());
             }
         }

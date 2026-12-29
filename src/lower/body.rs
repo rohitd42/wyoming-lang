@@ -68,7 +68,7 @@ fn remove_unreachable(f: &mut Function) {
     let mut blocks: Vec<Block> = order.iter().map(|b| f.blocks[*b].clone()).collect();
     for b in &mut blocks {
         match &mut b.end.1 {
-            End::Goto(b) | End::Print(_, b) | End::Call { next: b, .. } => new(b),
+            End::Goto(b) | End::Print(_, b) | End::Call { next: b, .. } | End::Act { next: b, .. } => new(b),
             End::If(_, x, y) => [x, y].into_iter().for_each(new),
             End::Switch(_, cases, other) => cases.iter_mut().map(|c| &mut c.1).chain([other]).for_each(new),
             End::Return | End::Panic | End::Unreachable => {}
@@ -288,7 +288,7 @@ impl Cx<'_> {
     }
 
     fn check_name(&self, name: &str) -> Res<()> {
-        if name == "result" || name == "output" { self.fail(format!("'{name}' has a meaning in contracts, so it cannot name a variable")) } else { Ok(()) }
+        if ["result", "output", "input"].contains(&name) { self.fail(format!("'{name}' has a meaning in contracts, so it cannot name a variable")) } else { Ok(()) }
     }
 
     /// Takes a value apart into new variables.
