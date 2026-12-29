@@ -1,0 +1,126 @@
+// Uses every part of the language that ends up in the executable.
+#![dialect(Rust)]
+
+struct Point { x: i32, tag: u8, y: i64, on: bool }
+impl Copy for Point {}
+
+enum Shape { Nothing, Dot(Point), Row(Point, u16), Flags([bool; 3]) }
+impl Copy for Shape {}
+
+enum Option<T> { None, Some(T) }
+impl<T> Copy for Option<T> {}
+
+trait Area { fn area(&self) -> i64; }
+
+impl Area for Shape {
+    fn area(&self) -> i64 {
+        match *self {
+            Shape::Nothing => 0,
+            Shape::Dot(p) => p.y,
+            Shape::Row(from, n) => from.y * (n as i64) + (from.x as i64),
+            Shape::Flags(f) => if f[0] && !f[2] { 7 } else { 8 },
+        }
+    }
+}
+
+#[io]
+fn digits(n: u64) {
+    if n >= 10 { digits(n / 10); }
+    let d = [48 + ((n % 10) as u8)];
+    print!(&d);
+}
+
+#[io]
+fn show(n: i64) {
+    if n < 0 {
+        print!("-");
+        digits((0 as u64).wrapping_sub(n as u64));
+    } else {
+        digits(n as u64);
+    }
+    print!("\n");
+}
+
+fn swap<T: Copy>(s: &mut [T], i: usize, j: usize) {
+    let t = s[i];
+    s[i] = s[j];
+    s[j] = t;
+}
+
+fn sort(s: &mut [i16]) {
+    for i in 0..s.len() {
+        for j in i + 1..s.len() {
+            if s[j] < s[i] { swap(s, i, j); }
+        }
+    }
+}
+
+fn middle(s: &[i16]) -> &[i16] {
+    if s.len() < 3 { s } else { &s[1..s.len() - 1] }
+}
+
+fn first(s: &[i16]) -> Option<i16> {
+    if s.len() == 0 { Option::None } else { Option::Some(s[0]) }
+}
+
+fn bump(n: &mut u8) { *n = n.wrapping_add(200); }
+
+fn moved(mut p: Point, by: i32) -> Point {
+    p.x += by;
+    p.on = !p.on;
+    p
+}
+
+fn apply<F: Fn(i64) -> i64>(f: F, n: i64) -> i64 { f(n) }
+
+fn mirror(p: Point) -> Point { Point { x: p.y as i32, tag: p.tag, y: p.x as i64, on: p.on } }
+
+#[io]
+fn main() {
+    let mut a = [5i16, -3, 9, 0, -300, 7];
+    sort(&mut a);
+    for i in 0..a.len() { show(a[i] as i64); }
+    let m = middle(&a);
+    show(m.len() as i64);
+    match first(m) { Option::Some(n) => show(n as i64), Option::None => print!("none\n") }
+    match first(&a[2..2]) { Option::Some(n) => show(n as i64), Option::None => print!("none\n") }
+
+    let mut b = 100u8;
+    bump(&mut b);
+    bump(&mut b);
+    show(b as i64);
+    show((b as i8) as i64);
+    show((!b) as i64);
+    show(((-128i8).wrapping_mul(3)) as i64);
+    show(((0xffff_ffff_ffffu64 >> 5) & 0xf0f ^ 1 | 16) as i64);
+    show((-17i64 / 5) * 100 + (-17i64 % 5));
+    show((-100i8 >> 2) as i64);
+    show((1u16 << 15) as i64);
+
+    let p = Point { x: 3, tag: 4, y: -50, on: true };
+    let mut q = moved(p, 10);
+    q = mirror(q);
+    show(q.x as i64);
+    show(q.y);
+    show((q.on as u8) as i64);
+    let shapes = [Shape::Nothing, Shape::Dot(p), Shape::Row(q, 3), Shape::Flags([true, false, false])];
+    let mut total = 0i64;
+    for i in 0..4 { total = total * 10 + shapes[i].area(); }
+    show(total);
+
+    let k = 1000i64;
+    show(apply(|n: i64| n * 2 + k, 21));
+    let mut grid = [[1u32; 5]; 4];
+    grid[2][3] = 40;
+    let row = &mut grid[1];
+    row[0] = 9;
+    let mut sum = 0u32;
+    for i in 0..4 { for j in 0..5 { sum += grid[i][j]; } }
+    show(sum as i64);
+    let bits = [true; 9];
+    let zeros = [0u64; 100];
+    show((bits[8] as i64) + (zeros[99] as i64));
+    // Out of bounds, so nothing after this runs.
+    if a[a.len()] > 0 { print!("never\n"); }
+    print!("nor this\n");
+}
