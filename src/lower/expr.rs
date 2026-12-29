@@ -86,9 +86,7 @@ impl Cx<'_> {
             Kind::Assign(to, value) => {
                 // The type of the target helps, but the value is computed first.
                 let hint = self.type_hint(to);
-                let (value, ty) = self.expr(value, hint.as_ref())?;
-                let value = self.settled(value, &ty, to);
-                let (place, want) = self.writable(to)?;
+                let (value, ty, place, want) = self.both_sides(to, value, hint)?;
                 if want != ty {
                     self.guess_again(&Operand::Copy(place.clone()), &ty);
                 }
@@ -98,9 +96,7 @@ impl Cx<'_> {
             }
             Kind::AssignOp(op, to, value) => {
                 let hint = self.type_hint(to);
-                let (value, ty) = self.expr(value, hint.as_ref())?;
-                let value = self.settled(value, &ty, to);
-                let (place, want) = self.writable(to)?;
+                let (value, ty, place, want) = self.both_sides(to, value, hint)?;
                 let Ty::Int(int) = want else { return self.fail("this only works on integers") };
                 let shift = matches!(op, BinOp::Shl | BinOp::Shr);
                 if want != ty && !shift {
@@ -209,6 +205,20 @@ impl Cx<'_> {
         }
     }
 
+    /// The value of an assignment and its target.
+    fn both_sides(&mut self, to: &Expr, value: &Expr, hint: Option<Ty>) -> Res<(Operand, Ty, Place, Ty)> {
+        if hint.is_none() && is_literal(value) {
+            // A plain number does not care when it is computed, but needs a type.
+            let (place, want) = self.writable(to)?;
+            let (value, ty) = self.expr(value, Some(&want))?;
+            return Ok((value, ty, place, want));
+        }
+        let (value, ty) = self.expr(value, hint.as_ref())?;
+        let value = self.settled(value, &ty, to);
+        let (place, want) = self.writable(to)?;
+        Ok((value, ty, place, want))
+    }
+
     pub fn act(&mut self, act: Act, args: Vec<Operand>, ty: Ty) -> Value {
         let to = self.local("", ty.clone(), true);
         let next = self.new_block();
@@ -229,9 +239,9 @@ impl Cx<'_> {
                 Named::Local(l) => Some(self.f.locals[l].ty.clone()),
                 Named::Ghost(_) => None,
             },
-            Kind::Unary(UnOp::Deref, a) => self.type_hint(a).map(|t| t.target().clone()),
+            Kind::Unary(UnOp::Deref, a) => self.type_hint(a).map(|t| if let Ty::Box(t) = t { (*t).clone() } else { t.target().clone() }),
             Kind::Index(a, _) => match self.type_hint(a)?.target() {
-                Ty::Array(t, _) | Ty::Slice(t) => Some((**t).clone()),
+                Ty::Array(t, _) | Ty::Slice(t) | Ty::Vec(t) => Some((**t).clone()),
                 _ => None,
             },
             Kind::Field(a, name) => {
@@ -256,7 +266,7 @@ impl Cx<'_> {
 
     /// The value of a place, which is empty afterwards if the type is not Copy.
     pub fn read(&mut self, place: Place, ty: Ty) -> Res<Value> {
-        let place = if ty.is_ref() { self.direct(place, &ty) } else { place };
+        let place = if ty.is_ref() { self.direct(place, &ty) } else { self.taken(place, &ty) };
         if self.is_copy(&ty) {
             Ok((Operand::Copy(place), ty))
         } else if place.proj.is_empty() {
@@ -264,6 +274,19 @@ impl Cx<'_> {
         } else {
             self.fail(format!("a {} cannot be moved out of here; use a reference, or take the whole value apart", self.show(&ty)))
         }
+    }
+
+    /// Moving out of a `Box` uses it up.
+    pub fn taken(&mut self, place: Place, ty: &Ty) -> Place {
+        let whole = place.proj == [Proj::Open] && matches!(self.f.locals[place.local].ty, Ty::Box(_));
+        if !whole || self.is_copy(ty) {
+            return place;
+        }
+        let to = self.act(Act::Take, vec![Operand::Move(place.local)], ty.clone());
+        self.taken_place(to.0)
+    }
+    fn taken_place(&self, o: Operand) -> Place {
+        if let Operand::Move(l) = o { l.into() } else { unreachable!("this is not Copy") }
     }
 
     /// References inside of other values are copied to a local before they are used.
@@ -282,6 +305,9 @@ impl Cx<'_> {
             },
             Kind::Unary(UnOp::Deref, a) => {
                 let (p, ty) = self.place_of(a)?;
+                if let Ty::Box(t) = &ty {
+                    return Ok((p.then(Proj::Open), (**t).clone()));
+                }
                 let Ty::Ref(_, t) = &ty else { return self.fail(format!("a {} is not a reference", self.show(&ty))) };
                 return Ok((self.direct(p, &ty).then(Proj::Deref), (**t).clone()));
             }
@@ -296,7 +322,7 @@ impl Cx<'_> {
                 return Ok((p.then(Proj::Field(0, i as u32)), ty));
             }
             Kind::Index(a, i) => {
-                let (p, ty) = self.dereferenced(a)?;
+                let (p, ty) = self.elements(a)?;
                 let (Ty::Array(of, _) | Ty::Slice(of)) = &ty else { return self.fail(format!("a {} has no elements", self.show(&ty))) };
                 let size = Ty::Int(USIZE);
                 let (i, ity) = self.expr(i, Some(&size))?;
@@ -318,10 +344,21 @@ impl Cx<'_> {
         Ok((self.temp(ty.clone(), Rvalue::Use(v)).into(), ty))
     }
 
-    /// The same, but if it is a reference then what it points to.
+    /// The same, but if it is a reference or a `Box` then what is there.
     pub fn dereferenced(&mut self, e: &Expr) -> Res<(Place, Ty)> {
-        let (p, ty) = self.place_of(e)?;
-        Ok(if let Ty::Ref(_, t) = &ty { (self.direct(p, &ty).then(Proj::Deref), (**t).clone()) } else { (p, ty) })
+        let (mut p, mut ty) = self.place_of(e)?;
+        if let Ty::Ref(_, t) = &ty {
+            (p, ty) = (self.direct(p, &ty).then(Proj::Deref), (**t).clone());
+        }
+        while let Ty::Box(t) = &ty {
+            (p, ty) = (p.then(Proj::Open), (**t).clone());
+        }
+        Ok((p, ty))
+    }
+    /// The same, and the elements of a `Vec`.
+    fn elements(&mut self, e: &Expr) -> Res<(Place, Ty)> {
+        let (p, ty) = self.dereferenced(e)?;
+        Ok(if let Ty::Vec(t) = &ty { (p.then(Proj::Open), Ty::Slice(t.clone())) } else { (p, ty) })
     }
 
     fn writable(&mut self, e: &Expr) -> Res<(Place, Ty)> {
@@ -333,7 +370,7 @@ impl Cx<'_> {
         Ok((p, ty))
     }
     /// Fields of types with an invariant only change together.
-    fn check_mutable(&self, p: &Place) -> Res<()> {
+    pub fn check_mutable(&self, p: &Place) -> Res<()> {
         let decl = &self.f.locals[p.local];
         if !p.proj.contains(&Proj::Deref) && !decl.mutable {
             return self.fail(format!("'{}' has to be declared with 'mut' to change it", decl.name));
@@ -350,7 +387,7 @@ impl Cx<'_> {
 
     fn reference(&mut self, m: bool, e: &Expr) -> Res<Value> {
         if let Kind::Range(base, from, to) = &e.kind {
-            let (p, ty) = self.dereferenced(base)?;
+            let (p, ty) = self.elements(base)?;
             let (Ty::Array(of, _) | Ty::Slice(of)) = ty else { return self.fail(format!("a {} has no parts", self.show(&ty))) };
             if m {
                 self.check_mutable(&p)?;
@@ -473,12 +510,21 @@ impl Cx<'_> {
             return Ok(v);
         }
         if let (Ty::Ref(m, from), Ty::Ref(w, to)) = (&ty, want) && (*m || !*w) {
-            let value = |p: Place| match (&**from, &**to) {
+            let value = |mut p: Place| {
+                let mut from = from.clone();
+                while let Ty::Box(t) = &*from.clone() && from != *to {
+                    (p, from) = (p.then(Proj::Open), t.clone());
+                }
+                if let (Ty::Vec(t), Ty::Slice(_)) = (&*from.clone(), &**to) {
+                    (p, from) = (p.then(Proj::Open), Rc::new(Ty::Slice(t.clone())));
+                }
+                match (&*from, &**to) {
                 (Ty::Array(t, n), Ty::Slice(u)) if t == u => {
                     Some(Rvalue::Slice(*w, p, Operand::Int(0, USIZE), Operand::Int(i128::from(*n), USIZE)))
                 }
                 (a, b) if a == b => Some(Rvalue::Ref(*w, p)),
                 _ => None,
+                }
             };
             let p = match &v {
                 Operand::Copy(p) => p.clone(),

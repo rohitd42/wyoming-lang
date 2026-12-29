@@ -7,7 +7,7 @@
 mod show;
 
 use crate::syntax::{BinOp, Expr, ProofStmt, UnOp};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -62,7 +62,14 @@ pub enum Ty {
     /// Only behind a reference.
     Slice(Rc<Ty>),
     Ref(bool, Rc<Ty>),
+    /// Owns a value on the heap. Neither this nor a `Vec` leads to references.
+    Box(Rc<Ty>),
+    /// Owns any number of elements on the heap.
+    Vec(Rc<Ty>),
 }
+
+/// The most elements of a `Vec`. The runtime ends the program before there are more.
+pub const MAX_ELEMENTS: u64 = 1 << 40;
 
 impl Ty {
     pub fn is_mut_ref(&self) -> bool {
@@ -99,6 +106,8 @@ pub const RESULT: Local = 0;
 pub enum Proj {
     /// Only as the first step.
     Deref,
+    /// What a `Box` holds, or all elements of a `Vec`.
+    Open,
     Field(u32, u32),
     Index(Local),
 }
@@ -152,6 +161,8 @@ pub enum Rvalue {
     /// Which variant an enum holds, as an `i32`.
     Discr(Place),
     Bytes(Rc<[u8]>),
+    /// A `Vec` without elements of this type.
+    Empty(Ty),
 }
 
 /// What a name means at some point of the program, for contracts and proofs.
@@ -187,6 +198,18 @@ pub enum Act {
     /// Fills the first part of some bytes from the standard input, and gives its length.
     /// That is zero at the end of the input, and if there is no room.
     Read,
+    /// Puts a value on the heap.
+    New,
+    /// Takes it off again, which uses up the `Box`.
+    Take,
+    /// Adds an element at the end of a `Vec`.
+    Push,
+    /// Takes the last element off. Faults if there is none.
+    Pop,
+    /// Uses up a `Vec`. Faults if elements are left that may not be forgotten.
+    Free,
+    /// Puts a new value into a place, and gives the old one.
+    Replace,
 }
 
 #[derive(Clone, Debug)]
@@ -295,7 +318,7 @@ impl Function {
     /// How much work a statement is for the solver, most of all what goes on in memory.
     pub fn weight(&self, s: &Stmt) -> usize {
         match s {
-            Stmt::Assign(p, _) if p.proj.is_empty() && matches!(self.locals[p.local].ty, Ty::Adt(_) | Ty::Array(..)) => 4,
+            Stmt::Assign(p, _) if p.proj.is_empty() && matches!(self.locals[p.local].ty, Ty::Adt(_) | Ty::Array(..) | Ty::Vec(_)) => 4,
             Stmt::Assign(p, _) if !p.proj.is_empty() => 2,
             Stmt::Unpack(..) => 2,
             Stmt::Assign(..) => 1,
@@ -319,7 +342,7 @@ impl Program {
             Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Ref(false, _) => true,
             Ty::Adt(id) => self.adts[*id as usize].copy,
             Ty::Array(t, _) => self.is_copy(t),
-            Ty::Slice(_) | Ty::Ref(true, _) => false,
+            Ty::Slice(_) | Ty::Ref(true, _) | Ty::Box(_) | Ty::Vec(_) => false,
         }
     }
     /// Whether a value of this type may go out of scope unused.
@@ -327,17 +350,43 @@ impl Program {
         match ty {
             Ty::Adt(id) => self.adts[*id as usize].copy || self.adts[*id as usize].droppable,
             Ty::Array(t, _) => self.is_droppable(t),
+            Ty::Box(_) | Ty::Vec(_) => false,
             _ => true,
         }
     }
     /// Whether a value is a reference, or has some inside.
     pub fn has_refs(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Int(_) | Ty::Bool | Ty::Unit => false,
+            Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Box(_) | Ty::Vec(_) => false,
             Ty::Ref(..) => true,
             Ty::Adt(id) => self.adts[*id as usize].has_refs,
             Ty::Array(t, _) | Ty::Slice(t) => self.has_refs(t),
         }
+    }
+    /// The types that a value may have inside of it.
+    fn inside(&self, ty: &Ty, seen: &mut BTreeSet<u32>) {
+        match ty {
+            Ty::Int(_) | Ty::Bool | Ty::Unit => {}
+            Ty::Array(t, _) | Ty::Slice(t) | Ty::Ref(_, t) | Ty::Box(t) | Ty::Vec(t) => self.inside(t, seen),
+            Ty::Adt(id) => {
+                if seen.insert(*id) {
+                    self.adts[*id as usize].variants.iter().flat_map(|v| &v.1).for_each(|f| self.inside(&f.1, seen));
+                }
+            }
+        }
+    }
+    /// The types that a value of this one can have inside at any depth, which does not count
+    /// itself unless it can be there.
+    pub fn parts(&self, id: u32) -> BTreeSet<u32> {
+        self.parts_from(id, BTreeSet::new())
+    }
+    /// Those that are not only inside of this other type.
+    pub fn parts_without(&self, id: u32, other: u32) -> BTreeSet<u32> {
+        self.parts_from(id, BTreeSet::from([other]))
+    }
+    fn parts_from(&self, id: u32, mut seen: BTreeSet<u32>) -> BTreeSet<u32> {
+        self.adts[id as usize].variants.iter().flat_map(|v| &v.1).for_each(|f| self.inside(&f.1, &mut seen));
+        seen
     }
     pub fn field(&self, ty: &Ty, variant: u32, field: u32) -> &Ty {
         let Ty::Adt(id) = ty else { panic!("a field of {ty:?}") };
@@ -348,7 +397,8 @@ impl Program {
     }
     pub fn project(&self, ty: &Ty, p: &Proj) -> Ty {
         match (p, ty) {
-            (Proj::Deref, Ty::Ref(_, t)) | (Proj::Index(_), Ty::Array(t, _) | Ty::Slice(t)) => (**t).clone(),
+            (Proj::Open, Ty::Vec(t)) => Ty::Slice(t.clone()),
+            (Proj::Deref, Ty::Ref(_, t)) | (Proj::Open, Ty::Box(t)) | (Proj::Index(_), Ty::Array(t, _) | Ty::Slice(t)) => (**t).clone(),
             (Proj::Field(v, i), _) => self.field(ty, *v, *i).clone(),
             _ => panic!("{p:?} of {ty:?}"),
         }

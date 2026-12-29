@@ -25,6 +25,7 @@ pub struct Loan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Step {
     Deref,
+    Open,
     Field(u32, u32),
     Element,
 }
@@ -126,7 +127,7 @@ fn operands(r: &Rvalue) -> Vec<&Operand> {
         Rvalue::Use(a) | Rvalue::Un(_, a) | Rvalue::Cast(a, _) | Rvalue::Repeat(a, _) => vec![a],
         Rvalue::Bin(_, a, b) | Rvalue::Wrapping(_, a, b) | Rvalue::Fits(_, a, b) | Rvalue::Slice(_, _, a, b) => vec![a, b],
         Rvalue::Aggregate(_, _, all) | Rvalue::Array(_, all) => all.iter().collect(),
-        Rvalue::Ref(..) | Rvalue::Len(_) | Rvalue::Discr(_) | Rvalue::Bytes(_) => vec![],
+        Rvalue::Ref(..) | Rvalue::Len(_) | Rvalue::Discr(_) | Rvalue::Bytes(_) | Rvalue::Empty(_) => vec![],
     }
 }
 fn reads(r: &Rvalue) -> Vec<Local> {
@@ -148,6 +149,11 @@ fn block_step(p: &Program, f: &Function, b: &Block, start: &State, live: &[BTree
     match &b.end.1 {
         End::If(o, ..) | End::Switch(o, ..) | End::Print(o, _) => at.operand(o)?,
         End::Call { args, to, .. } | End::Act { args, to, .. } => {
+            if let (End::Act { .. }, Some(Ty::Ref(true, t))) = (&b.end.1, args.first().map(|a| p.operand_ty(f, a)))
+                && p.has_refs(&t)
+            {
+                return at.fail("references cannot be changed through another reference");
+            }
             // Its memory is cleared before the call, so nothing may still need it.
             if at.s.maybe.contains(to) {
                 return at.fail("internal error: the result of a call goes to a local that is in use");
@@ -354,6 +360,7 @@ impl Point<'_> {
 fn path(p: &Place) -> Vec<Step> {
     let step = |p: &Proj| match p {
         Proj::Deref => Step::Deref,
+        Proj::Open => Step::Open,
         Proj::Field(v, i) => Step::Field(*v, *i),
         Proj::Index(_) => Step::Element,
     };

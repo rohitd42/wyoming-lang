@@ -21,8 +21,10 @@ impl Cx<'_> {
         let parts = match &ty {
             Ty::Ref(m, _) => Parts::Borrowed(*m, self.direct(place, &ty).then(Proj::Deref)),
             t if self.is_copy(t) => Parts::Copied(place),
-            _ if place.proj.is_empty() => Parts::Taken(place.local),
-            _ => return self.fail("match on a reference to this, or take the whole value apart"),
+            t => match self.taken(place, t) {
+                Place { local, proj } if proj.is_empty() => Parts::Taken(local),
+                _ => return self.fail("match on a reference to this, or take the whole value apart"),
+            },
         };
         let place = match &parts {
             Parts::Taken(l) => Place::from(*l),

@@ -96,6 +96,13 @@ impl Specs<'_> {
                 }
                 match (path[0].as_str(), args.as_slice()) {
                     ("len", [s]) => len(sequence(s, None)?),
+                    ("height", [x]) => {
+                        let x = go(x, None)?;
+                        if !matches!(x.sort(), Sort::Data(_) | Sort::Seq(_)) {
+                            return err(line, format!("{} has no height", show(&x.sort())));
+                        }
+                        height(x)
+                    }
                     ("take", [s, n]) => take(sequence(s, want)?, number(n)?),
                     ("drop", [s, n]) => drop(sequence(s, want)?, number(n)?),
                     ("update", [s, i, x]) => {
@@ -223,7 +230,7 @@ impl Specs<'_> {
                 if body.sort() != Sort::Bool {
                     return err(line, "a formula was expected here");
                 }
-                let range = all(range.map(|r| in_range(x, r)).unwrap_or_default());
+                let range = all(in_range_of(x, &range));
                 if matches!(e.kind, Kind::Forall(..)) { forall(x, implies(range, body)) } else { not(forall(x, implies(range, not(body)))) }
             }
             _ => return err(line, "this has no meaning in contracts and proofs"),

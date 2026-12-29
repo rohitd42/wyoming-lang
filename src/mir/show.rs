@@ -23,6 +23,8 @@ impl Program {
             Ty::Adt(id) => self.adts[*id as usize].name.clone(),
             Ty::Array(t, n) => format!("[{}; {n}]", self.show_ty(t)),
             Ty::Slice(t) => format!("[{}]", self.show_ty(t)),
+            Ty::Box(t) => format!("Box<{}>", self.show_ty(t)),
+            Ty::Vec(t) => format!("Vec<{}>", self.show_ty(t)),
             Ty::Ref(m, t) => format!("&{}{}", if *m { "mut " } else { "" }, self.show_ty(t)),
         }
     }
@@ -71,6 +73,7 @@ impl Display for Place {
         write!(f, "_{}", self.local)?;
         self.proj.iter().try_for_each(|p| match p {
             Proj::Deref => f.write_str(".*"),
+            Proj::Open => f.write_str(".[]"),
             Proj::Field(v, i) => write!(f, ".{v}.{i}"),
             Proj::Index(l) => write!(f, "[_{l}]"),
         })
@@ -106,6 +109,7 @@ impl Display for Rvalue {
             Rvalue::Array(_, items) => write!(f, "[{}]", list(items)),
             Rvalue::Repeat(x, n) => write!(f, "[{x}; {n}]"),
             Rvalue::Discr(p) => write!(f, "Discr({p})"),
+            Rvalue::Empty(_) => f.write_str("Empty"),
             Rvalue::Bytes(b) => write!(f, "{:?}", String::from_utf8_lossy(b)),
         }
     }

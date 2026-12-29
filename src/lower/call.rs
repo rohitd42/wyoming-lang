@@ -2,7 +2,7 @@
 
 use super::body::Cx;
 use super::*;
-use crate::mir::{End, Named, Operand, Place, Promises, Proj, Rvalue, USIZE};
+use crate::mir::{Act, End, Named, Operand, Place, Promises, Proj, Rvalue, USIZE};
 use crate::syntax::{BinOp, Block, Closure, Function, Param};
 
 type Value = (Operand, Ty);
@@ -26,6 +26,12 @@ impl Cx<'_> {
                     return self.call_closure(l, args.collect());
                 }
                 let Some(f) = self.l.functions.get(name).cloned() else {
+                    let args: Vec<&Expr> = args.map(|a| if let Arg::Expr(e) = a { e } else { unreachable!() }).collect();
+                    match (name.as_str(), args.as_slice()) {
+                        ("drop", [x]) => return self.drop_value(x),
+                        ("replace", [to, x]) => return self.replace(to, x),
+                        _ => {}
+                    }
                     let is_spec = self.l.module.specs.iter().any(|s| s.name == *name) || self.l.module.lemmas.iter().any(|l| l.name == *name);
                     let why = if is_spec { " in the program; it only exists in proofs" } else { "" };
                     return self.fail(format!("unknown function '{name}'{why}"));
@@ -37,6 +43,9 @@ impl Cx<'_> {
                 self.emit(id, args)
             }
             [of, name] => {
+                if ["Box", "Vec"].contains(&of.as_str()) && !self.l.module.types.contains_key(of) {
+                    return self.new_on_heap(of, name, args.collect(), want);
+                }
                 if let Some(of) = self.enum_named(of) {
                     let Some(def) = self.l.module.types.get(&of) else { unreachable!() };
                     if def.variants.iter().any(|(v, _)| v == name) {
@@ -107,8 +116,28 @@ impl Cx<'_> {
         }
         let (place, ty) = self.dereferenced(x)?;
         self.line = line;
-        if let (Ty::Array(..) | Ty::Slice(_), "len", []) = (&ty, name, args) {
-            return Ok((self.length(&place), Ty::Int(USIZE)));
+        match (&ty, name, args) {
+            (Ty::Array(..) | Ty::Slice(_), "len", []) => return Ok((self.length(&place), Ty::Int(USIZE))),
+            (Ty::Vec(_), "len", []) => return Ok((self.length(&place.then(Proj::Open)), Ty::Int(USIZE))),
+            (Ty::Vec(of), "push", [x]) => {
+                let (x, found) = self.expr(x, Some(of))?;
+                let x = self.coerce(x, found, of)?;
+                // It may come from the same Vec.
+                let x = if matches!(&x, Operand::Copy(p) if !p.proj.is_empty()) { Operand::Copy(self.temp((**of).clone(), Rvalue::Use(x)).into()) } else { x };
+                let to = self.lent(place, ty.clone())?;
+                return Ok(self.act(Act::Push, vec![to, x], Ty::Unit));
+            }
+            (Ty::Vec(of), "remove_last", []) => {
+                if self.l.checked {
+                    let n = self.length(&place.then(Proj::Open));
+                    let ok = self.temp(Ty::Bool, Rvalue::Bin(BinOp::Lt, Operand::Int(0, USIZE), n));
+                    self.require(Operand::Copy(ok.into()));
+                }
+                let from = self.lent(place, ty.clone())?;
+                return Ok(self.act(Act::Pop, vec![from], (**of).clone()));
+            }
+            (Ty::Vec(_), "pop", _) => return self.fail("a Vec has no 'pop' here; 'remove_last' gives the last element itself, and there has to be one"),
+            _ => {}
         }
         let Some((i, f, found)) = self.find_method(&ty, name)? else {
             return self.fail(format!("{} has no method '{name}'", self.show(&ty)));
@@ -118,6 +147,65 @@ impl Cx<'_> {
         }
         let args = [Arg::Place(place, ty.clone())].into_iter().chain(args.iter().map(Arg::Expr)).collect();
         self.call_method(&i, &f, found, ty, args, want)
+    }
+
+    /// A mutable reference for one call.
+    fn lent(&mut self, place: Place, ty: Ty) -> Res<Operand> {
+        self.check_mutable(&place)?;
+        Ok(Operand::Move(self.temp(Ty::Ref(true, Rc::new(ty)), Rvalue::Ref(true, place))))
+    }
+
+    fn new_on_heap(&mut self, of: &str, name: &str, args: Vec<Arg>, want: Option<&Ty>) -> Res<Value> {
+        let line = self.line;
+        match (of, name, args.as_slice(), want) {
+            ("Box", "new", [Arg::Expr(x)], _) => {
+                let want = if let Some(Ty::Box(t)) = want { Some((**t).clone()) } else { None };
+                let (x, mut ty) = self.expr(x, want.as_ref())?;
+                let x = if let Some(want) = want {
+                    let x = self.coerce(x, ty, &want)?;
+                    ty = want;
+                    x
+                } else {
+                    x
+                };
+                if ty.is_mut_ref() {
+                    return self.fail("mutable references inside other types are not supported");
+                }
+                let ty = self.l.on_heap(line, "Box", ty);
+                Ok(self.act(Act::New, vec![x], ty))
+            }
+            ("Vec", "new", [], Some(Ty::Vec(t))) => {
+                let ty = Ty::Vec(t.clone());
+                let v = self.temp(ty.clone(), Rvalue::Empty((**t).clone()));
+                Ok((Operand::Move(v), ty))
+            }
+            ("Vec", "new", [], _) => self.fail("it is not clear what this Vec is of; give its variable a type"),
+            _ => self.fail(format!("{of} has no function '{name}' that takes this")),
+        }
+    }
+
+    /// Uses up a value. For a `Box` or a `Vec`, its memory can be used again.
+    fn drop_value(&mut self, x: &Expr) -> Res<Value> {
+        let (x, ty) = self.expr(x, None)?;
+        match &ty {
+            Ty::Box(of) if self.l.module.program.is_droppable(of) => drop(self.act(Act::Take, vec![x], (**of).clone())),
+            Ty::Box(_) => return self.fail(format!("what is in this {} may not be forgotten; take it out with '*'", self.show(&ty))),
+            Ty::Vec(_) => drop(self.act(Act::Free, vec![x], Ty::Unit)),
+            _ => drop(self.temp(ty.clone(), Rvalue::Use(x))),
+        }
+        Ok((Operand::Unit, Ty::Unit))
+    }
+
+    fn replace(&mut self, to: &Expr, x: &Expr) -> Res<Value> {
+        let (to, ty) = self.expr(to, None)?;
+        let Ty::Ref(true, of) = &ty else { return self.fail("'replace' takes a mutable reference first") };
+        if let Ty::Slice(_) = **of {
+            return self.fail("'replace' only works on whole values");
+        }
+        let (x, found) = self.expr(x, Some(of))?;
+        let x = self.coerce(x, found, of)?;
+        let to = self.lend(to, &ty)?;
+        Ok(self.act(Act::Replace, vec![to, x], (**of).clone()))
     }
 
     fn find_method(&mut self, own: &Ty, name: &str) -> Res<Option<Found>> {

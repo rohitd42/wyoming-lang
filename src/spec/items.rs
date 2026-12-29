@@ -3,6 +3,7 @@
 use super::*;
 use crate::kernel::{Goal, Proof, define, termination_goals};
 use crate::syntax::{self, Kind, ProofStmt};
+use std::collections::BTreeSet;
 
 /// Something that has to be proven.
 #[derive(Clone, Debug)]
@@ -15,7 +16,7 @@ pub struct Obligation {
 
 pub struct Lemma {
     pub name: String,
-    params: Vec<(Term, Option<IntTy>)>,
+    params: Vec<(Term, Option<Ty>)>,
     requires: Vec<Term>,
     ensures: Vec<Term>,
     measure: Option<Term>,
@@ -74,6 +75,29 @@ impl Specs<'_> {
             };
             define(id, body, measure, &proofs).map_err(|text| syntax::Error { line, text })?;
         }
+        self.define_valid(prove)
+    }
+
+    /// Defines what is true of all values of a type that contains itself, at any depth.
+    /// Where types contain each other, one function stands for all of them. That takes one
+    /// that is on every way around; without it, less is known.
+    fn define_valid(&mut self, prove: &mut dyn FnMut(&Goal) -> Option<Proof>) -> Res<()> {
+        let p = &self.module.program;
+        let mut done = BTreeSet::new();
+        for id in 0..p.adts.len() as u32 {
+            let circle: Vec<u32> = p.parts(id).into_iter().filter(|j| p.parts(*j).contains(&id)).collect();
+            if circle.is_empty() || !done.insert(circle.clone()) {
+                continue;
+            }
+            let Some(&head) = circle.iter().find(|h| circle.iter().all(|j| j == *h || !p.parts_without(*j, **h).contains(j))) else { continue };
+            let x = var("self", self.sort(&Ty::Adt(head)));
+            let f = declare_function("valid", vec![x], Sort::Bool);
+            self.valid.insert(head, f);
+            let (body, measure) = (all(self.fields(x, head, 0)), height(x));
+            let proofs: Option<Vec<Proof>> = termination_goals(f, body, measure).iter().map(&mut *prove).collect();
+            let known = proofs.ok_or("cannot show that it has a finite height".into()).and_then(|ps| define(f, body, measure, &ps));
+            known.map_err(|text| syntax::Error { line: 0, text: format!("internal error about '{}': {text}", p.adts[head as usize].name) })?;
+        }
         Ok(())
     }
 
@@ -96,7 +120,7 @@ impl Specs<'_> {
                 measure: l.contract.decreases.as_ref().map(|m| self.number(m, &env)).transpose()?,
                 params,
             });
-            let ranges = lemma.params.iter().flat_map(|(x, r)| r.map(|r| in_range(*x, r)).unwrap_or_default());
+            let ranges = lemma.params.iter().flat_map(|(x, ty)| ty.iter().flat_map(|ty| self.typed(*x, ty)));
             let facts = ranges.chain(lemma.requires.iter().copied()).collect();
             let mut known = Known { function: &l.name, facts, out };
             self.proof(&l.body, &mut env, &mut known, Some(&lemma))?;
@@ -125,7 +149,7 @@ impl Specs<'_> {
                         let (sort, range) = self.named_sort(e.line, ty)?;
                         let x = fresh(name, sort);
                         env.insert(name.clone(), Named::plain(x));
-                        range.map(|r| in_range(x, r)).unwrap_or_default().into_iter().for_each(|f| known.learn(f));
+                        in_range_of(x, &range).into_iter().for_each(|f| known.learn(f));
                         body = inner;
                     }
                     self.proof(by, &mut env, known, own)?;
@@ -162,12 +186,12 @@ impl Specs<'_> {
             return err(line, format!("'{name}' takes {} arguments", l.params.len()));
         }
         let mut map = HashMap::new();
-        for ((x, range), a) in l.params.iter().zip(args) {
+        for ((x, ty), a) in l.params.iter().zip(args) {
             let t = self.term(a, env, Some(&x.sort()))?;
             if t.sort() != x.sort() {
                 return err(line, format!("expected {}, found {}", expr::show(&x.sort()), expr::show(&t.sort())));
             }
-            for f in range.map(|r| in_range(t, r)).unwrap_or_default() {
+            for f in ty.iter().flat_map(|ty| self.typed(t, ty)) {
                 known.show(line, format!("that the argument of '{name}' is in range"), f);
             }
             map.insert(*x, t);

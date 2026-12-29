@@ -42,6 +42,10 @@ struct Lowerer {
     closures: HashMap<u32, usize>,
     used: HashSet<String>,
     ghosts: u32,
+    /// Types on the heap, which are looked at when all types are complete.
+    heap: Vec<(u32, Ty)>,
+    /// The types that are being laid out one inside of the other.
+    inside: Vec<u32>,
     /// Types of variables that start as a plain number, found by looking at their use.
     /// The key is the function and the how manieth such variable it is.
     guesses: HashMap<(usize, usize), IntTy>,
@@ -69,6 +73,8 @@ pub fn lower(file: &File) -> Res<Module> {
         closures: HashMap::new(),
         used: HashSet::new(),
         ghosts: 0,
+        heap: vec![],
+        inside: vec![],
         guesses: HashMap::new(),
         retry: false,
     };
@@ -81,6 +87,7 @@ pub fn lower(file: &File) -> Res<Module> {
             }
         }
     }
+    l.check_types()?;
     for f in l.functions.values().filter(|f| !l.used.contains(&f.name)) {
         l.module.unused.push((f.line, f.name.clone()));
     }
@@ -230,10 +237,46 @@ impl Lowerer {
                 if let Some(t) = IntTy::named(n) {
                     return Ok(Ty::Int(t));
                 }
+                if ["Box", "Vec"].contains(&n.as_str()) && !self.module.types.contains_key(n) {
+                    let [of] = args.as_slice() else { return err(line, format!("'{n}' takes one type")) };
+                    // An address has the same size, whatever is there.
+                    let around = std::mem::take(&mut self.inside);
+                    let of = self.inner_ty(line, of, subst);
+                    self.inside = around;
+                    return Ok(self.on_heap(line, n, of?));
+                }
                 let args = args.iter().map(|a| self.inner_ty(line, a, subst)).collect::<Res<_>>()?;
                 Ty::Adt(self.adt(line, n, args)?)
             }
         })
+    }
+    fn on_heap(&mut self, line: u32, name: &str, of: Ty) -> Ty {
+        self.heap.push((line, of.clone()));
+        if name == "Box" { Ty::Box(Rc::new(of)) } else { Ty::Vec(Rc::new(of)) }
+    }
+    /// What can only be said about types when all of them are known.
+    fn check_types(&self) -> Res<()> {
+        let p = &self.module.program;
+        if let Some((line, t)) = self.heap.iter().find(|(_, t)| p.has_refs(t)) {
+            return err(*line, format!("references cannot be kept on the heap yet, as in {}", p.show_ty(t)));
+        }
+        // Types with a value that does not need another value of the type first. Without
+        // one, proofs could speak about a value that cannot be.
+        let mut finite = vec![false; p.adts.len()];
+        loop {
+            let before = finite.clone();
+            for (id, adt) in p.adts.iter().enumerate() {
+                finite[id] = adt.variants.iter().any(|v| v.1.iter().all(|f| is_finite(&f.1, &before)));
+            }
+            if finite == before {
+                break;
+            }
+        }
+        let bad = |((name, _), id): &(&(String, Vec<Ty>), &u32)| (!finite[**id as usize]).then(|| (self.module.types[name].line, **id));
+        match self.adts.iter().filter_map(|a| bad(&a)).min() {
+            Some((line, id)) => err(line, format!("'{}' has no value that is finite", p.adts[id as usize].name)),
+            None => Ok(()),
+        }
     }
     fn ty_or_slice(&mut self, line: u32, t: &TyExpr, subst: &Subst) -> Res<Ty> {
         match t {
@@ -252,9 +295,8 @@ impl Lowerer {
     fn adt(&mut self, line: u32, name: &str, args: Vec<Ty>) -> Res<u32> {
         let key = (name.to_string(), args);
         if let Some(id) = self.adts.get(&key) {
-            // The entry of a type exists before its fields do.
-            let unfinished = self.module.program.adts[*id as usize].variants.is_empty();
-            return if unfinished { err(line, format!("'{name}' would contain itself")) } else { Ok(*id) };
+            // The entry of a type exists before its fields do. On the heap that is enough.
+            return if self.inside.contains(id) { err(line, format!("'{name}' would contain itself; a Box can hold the inner one")) } else { Ok(*id) };
         }
         let Some(def) = self.module.types.get(name).cloned() else { return err(line, format!("unknown type '{name}'")) };
         if def.generics.len() != key.1.len() {
@@ -267,11 +309,13 @@ impl Lowerer {
         let invariants: Vec<Rc<Expr>> = def.invariants.iter().cloned().map(Rc::new).collect();
         self.module.program.adts.push(Adt { name: shown, is_enum: def.is_enum, variants: vec![], copy: false, droppable: false, has_refs: false, invariants });
         self.adts.insert(key, id);
+        self.inside.push(id);
         let mut variants = vec![];
         for (v, fields) in &def.variants {
             let fields = fields.iter().map(|(f, t)| Ok((f.clone(), self.inner_ty(def.line, t, &subst)?))).collect::<Res<Vec<_>>>()?;
             variants.push((v.clone(), fields));
         }
+        self.inside.pop();
         let implements = |l: &Self, what: &str| {
             l.impls.iter().any(|i| i.of.as_deref() == Some(what) && matches!(&i.target, TyExpr::Name(n, _) if n == name))
         };
@@ -350,8 +394,11 @@ impl Lowerer {
                 found.entry(n.clone()).or_insert_with(|| actual.clone());
             }
             (TyExpr::Ref(_, t), Ty::Ref(_, a)) => self.unify(t, a, names, found),
-            // An array may be passed as a slice.
-            (TyExpr::Slice(t), Ty::Slice(a) | Ty::Array(a, _)) | (TyExpr::Array(t, _), Ty::Array(a, _)) => self.unify(t, a, names, found),
+            (TyExpr::Name(n, args), Ty::Box(a) | Ty::Vec(a)) if args.len() == 1 && (n == "Box") == matches!(actual, Ty::Box(_)) => {
+                self.unify(&args[0], a, names, found);
+            }
+            // An array or a Vec may be passed as a slice.
+            (TyExpr::Slice(t), Ty::Slice(a) | Ty::Vec(a) | Ty::Array(a, _)) | (TyExpr::Array(t, _), Ty::Array(a, _)) => self.unify(t, a, names, found),
             (TyExpr::Name(n, args), Ty::Adt(id)) => {
                 if let Some(((_, actual), _)) = self.adts.iter().find(|((m, _), i)| *i == id && m == n) {
                     for (t, a) in args.iter().zip(actual) {
@@ -361,6 +408,15 @@ impl Lowerer {
             }
             _ => {}
         }
+    }
+}
+
+fn is_finite(ty: &Ty, adts: &[bool]) -> bool {
+    match ty {
+        Ty::Adt(id) => adts[*id as usize],
+        Ty::Array(_, 0) => true,
+        Ty::Array(t, _) | Ty::Ref(_, t) | Ty::Box(t) => is_finite(t, adts),
+        Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Slice(_) | Ty::Vec(_) => true,
     }
 }
 

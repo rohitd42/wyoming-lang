@@ -64,3 +64,14 @@ fn mistakes_come_with_a_line() {
     assert_eq!(fails("fn f() { a < b < c }"), "line 1: comparisons cannot be chained");
     assert_eq!(fails("fn f(p: *u8) {}"), "line 1: raw pointers are not supported yet");
 }
+
+#[test]
+fn bytes_can_be_written_as_letters() {
+    let one = |text: &str| crate::syntax::lexer::lex(text).map(|t| format!("{:?}", t[0].1));
+    for (text, n) in [("b'a'", 97), ("b'\\n'", 10), ("b'\\''", 39), ("b'\"'", 34), ("b' '", 32)] {
+        assert_eq!(one(text).unwrap(), format!("Int({n}, Some(\"u8\"))"));
+    }
+    for text in ["b''", "b'ab'", "b'\\x'", "b'", "b'é'"] {
+        assert!(one(text).is_err(), "{text}");
+    }
+}

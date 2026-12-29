@@ -41,13 +41,7 @@ pub fn lex(text: &str) -> Res<Vec<(u32, Token)>> {
                 match c {
                     b'"' => break,
                     b'\\' => {
-                        s.push(match bytes.get(i) {
-                            Some(b'n') => b'\n',
-                            Some(b't') => b'\t',
-                            Some(b'0') => 0,
-                            Some(c @ (b'\\' | b'"')) => *c,
-                            _ => return err(line, "unknown escape in text"),
-                        });
+                        s.push(escaped(bytes.get(i)).map_or_else(|| err(line, "unknown escape in text"), Ok)?);
                         i += 1;
                     }
                     c => {
@@ -57,6 +51,15 @@ pub fn lex(text: &str) -> Res<Vec<(u32, Token)>> {
                 }
             }
             out.push((start, Token::Bytes(s)));
+        } else if text[i..].starts_with("b'") {
+            // One byte, as a number.
+            let (c, end) = match bytes.get(i + 2) {
+                Some(b'\\') => (escaped(bytes.get(i + 3)), i + 4),
+                c => (c.copied().filter(|c| *c != b'\'' && (b' '..=b'~').contains(c)), i + 3),
+            };
+            let (Some(c), Some(b'\'')) = (c, bytes.get(end)) else { return err(line, "this is not a single byte") };
+            i = end + 1;
+            out.push((line, Token::Int(i128::from(c), Some("u8".into()))));
         } else if b.is_ascii_digit() {
             let word: String = bytes[i..].iter().take_while(|b| is_word(**b)).map(|b| *b as char).collect();
             i += word.len();
@@ -76,6 +79,16 @@ pub fn lex(text: &str) -> Res<Vec<(u32, Token)>> {
     Ok(out)
 }
 
+/// The byte that is written with a `\` before this.
+fn escaped(c: Option<&u8>) -> Option<u8> {
+    Some(match c? {
+        b'n' => b'\n',
+        b't' => b'\t',
+        b'0' => 0,
+        c @ (b'\\' | b'"' | b'\'') => *c,
+        _ => return None,
+    })
+}
 fn number(word: &str) -> Option<Token> {
     let (word, ty) = match word.find(['u', 'i']) {
         Some(at) => (&word[..at], Some(word[at..].to_string())),

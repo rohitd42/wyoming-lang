@@ -139,3 +139,20 @@ fn values_with_references_do_not_outlive_their_targets() {
     yes(&format!("{VIEW} fn f(v: &mut View) {{ v.at = 1; }}"));
     no("fn f(v: &View) { v.of[0] = 1; }", "shared reference");
 }
+
+#[test]
+fn the_heap_has_owners() {
+    yes("fn f(b: Box<u8>) -> u8 { let x = *b; drop(b); x }");
+    yes("fn f(b: &Box<u8>) -> &u8 { &**b }");
+    yes("fn f(v: &mut Vec<u8>) { let x = &mut v[0]; *x = 1; v.push(2); }");
+    yes("fn f(b: Box<Box<u8>>) -> Box<u8> { *b }");
+    yes("fn f(v: &mut Vec<u8>) { v.push(v[0]); }");
+    no("fn f(b: Box<u8>) { }", "used up");
+    no("fn f() { let v: Vec<u8> = Vec::new(); }", "used up");
+    no("fn f(b: Box<u8>) { drop(b); drop(b); }", "given away");
+    no("fn f(b: Box<u8>) -> u8 { drop(b); *b }", "given away");
+    no("fn f(mut v: Vec<u8>) { let x = &v[0]; v.push(1); let y = *x; drop(v); }", "borrows");
+    no("fn f(b: Box<u8>) -> u8 { let x = &*b; drop(b); *x }", "borrows");
+    no("fn f(v: &Vec<u8>) { v.push(1); }", "shared");
+    no("fn f(b: &mut Box<u8>, c: Box<u8>) { *b = c; }", "lost");
+}

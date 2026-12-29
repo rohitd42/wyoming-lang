@@ -3,6 +3,11 @@
 use crate::mir::{Function, Local, Operand, Place, Program, Proj, Rvalue, Stmt, Ty};
 use std::collections::BTreeSet;
 
+/// Where a `Vec` keeps for how many elements it has room, and how many there are. It starts
+/// with their address.
+pub const ROOM: u64 = 8;
+pub const COUNT: u64 = 16;
+
 /// Larger frames could jump over the guard area at the end of the stack.
 pub const MAX_FRAME: u64 = 512 << 10;
 
@@ -34,7 +39,9 @@ impl Program {
                 (up(size, align), align)
             }
             Ty::Ref(_, t) if matches!(**t, Ty::Slice(_)) => (16, 8),
-            Ty::Ref(..) => (8, 8),
+            Ty::Ref(..) | Ty::Box(_) => (8, 8),
+            // An address, for how many elements there is room, and how many there are.
+            Ty::Vec(_) => (24, 8),
             Ty::Slice(_) => panic!("a slice has no fixed size"),
         }
     }
@@ -76,7 +83,7 @@ pub enum Home {
 
 /// Whether values of a type are copied as bytes rather than kept in registers.
 pub fn is_bulky(ty: &Ty) -> bool {
-    matches!(ty, Ty::Adt(_) | Ty::Array(..))
+    matches!(ty, Ty::Adt(_) | Ty::Array(..) | Ty::Vec(_))
 }
 
 pub fn homes(p: &Program, f: &Function) -> Vec<Home> {
@@ -90,9 +97,14 @@ pub fn homes(p: &Program, f: &Function) -> Vec<Home> {
     f.locals.iter().map(|d| &d.ty).enumerate().map(home).collect()
 }
 
+/// Whether a place is not in the memory of its local.
+fn leads_away(p: &Place) -> bool {
+    p.proj.iter().any(|s| matches!(s, Proj::Deref | Proj::Open))
+}
+
 /// Locals whose own memory some reference leads into.
 fn borrowed(f: &Function) -> BTreeSet<Local> {
-    let own = |p: &Place| (p.proj.first() != Some(&Proj::Deref)).then_some(p.local);
+    let own = |p: &Place| (!leads_away(p)).then_some(p.local);
     let stmts = f.blocks.iter().flat_map(|b| &b.stmts);
     stmts
         .filter_map(|(_, s)| match s {
@@ -118,7 +130,7 @@ pub fn symbol(p: &Program, id: usize) -> String {
 pub fn builds_in_place(p: &Program, f: &Function, place: &Place, parts: &[Operand]) -> bool {
     let apart = |o: &Operand| match o {
         _ if !is_bulky(&p.operand_ty(f, o)) => true,
-        Operand::Copy(from) => from.local != place.local && from.proj.first() != Some(&Proj::Deref),
+        Operand::Copy(from) => from.local != place.local && !leads_away(from),
         Operand::Move(l) => *l != place.local,
         _ => true,
     };
