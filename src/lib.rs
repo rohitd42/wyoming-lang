@@ -14,6 +14,7 @@ pub mod lower;
 pub mod mir;
 pub mod random;
 pub mod kernel;
+pub mod pieces;
 pub mod prover;
 pub mod same;
 pub mod spec;

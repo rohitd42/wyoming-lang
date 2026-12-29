@@ -104,6 +104,7 @@ impl Translator<'_> {
                 fill(&mut self.w, &to, &byte, &number(size));
             }
             _ if is_zero(x) => fill(&mut self.w, &to, &number(0), &number(size)),
+            Got::Word(v) if self.w.names_large => repeat(&mut self.w, &to, &v, one, &number(size / one)),
             v => {
                 let i = self.w.var("i64");
                 let (round, done) = (self.w.block(), self.w.block());

@@ -8,9 +8,11 @@ mod value;
 
 use crate::layout::{Home, builds_in_place, homes, is_bulky, symbol};
 use crate::mir::{End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
+use crate::pieces::{self, Pieces, What};
 use crate::ssa::{Value, Writer};
 use crate::syntax::{BinOp, UnOp};
 use crate::{code, effect};
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 /// How functions are called in the output.
@@ -20,9 +22,6 @@ pub enum Names {
     Source,
     /// With a number, so that no name means anything to LLVM or to the verifier.
     Numbered,
-    /// Like `Numbered`, but the definition has another name than calls to it. So each
-    /// function is looked at by itself, also when it calls itself.
-    Alone,
 }
 impl Names {
     pub fn of(self, p: &Program, id: usize) -> String {
@@ -31,11 +30,8 @@ impl Names {
             _ => format!("f{id}.{}", symbol(p, id)),
         }
     }
-    fn definition(self, p: &Program, id: usize) -> String {
-        if self == Names::Alone { ALONE.into() } else { self.of(p, id) }
-    }
 }
-/// The name of a function that is looked at by itself.
+/// The name of a piece that is looked at by itself.
 pub const ALONE: &str = "this";
 
 /// What stays in registers between two functions, one entry for each word.
@@ -113,7 +109,7 @@ pub fn declarations(p: &Program, names: Names, which: impl Iterator<Item = usize
 pub fn header(p: &Program, id: usize, names: Names) -> String {
     let (takes, gives) = signature(&p.functions[id]);
     let takes: Vec<String> = takes.iter().enumerate().map(|(i, w)| format!("{} %a{i}", w.llvm())).collect();
-    format!("{} @{}({})", result_type(&gives), names.definition(p, id), takes.join(", "))
+    format!("{} @{}({})", result_type(&gives), names.of(p, id), takes.join(", "))
 }
 
 /// A constant with these bytes.
@@ -130,12 +126,136 @@ pub fn panic(w: &mut Writer) {
     effect!(w, "call void @abort() noreturn");
     w.unreachable();
 }
+/// From this size on, copies and fills are only known by name.
+const LARGE: u64 = 256;
+/// Changes finished copies and fills of this size to calls by name.
+pub fn name_large(text: String) -> String {
+    let (name, rest) = if let Some(rest) = text.strip_prefix("call void @llvm.memcpy.p0.p0.i64(") {
+        (LARGE_COPY, rest)
+    } else if let Some(rest) = text.strip_prefix("call void @llvm.memset.p0.i64(") {
+        (LARGE_FILL, rest)
+    } else {
+        return text;
+    };
+    let rest = rest.strip_suffix(", i1 false)").expect("this is how `copy` and `fill` end");
+    let size = rest.rsplit(' ').next().and_then(|n| n.parse::<u64>().ok());
+    if size.is_some_and(|n| n >= LARGE) { format!("call void @{name}({rest})") } else { text }
+}
+/// What pieces call for this, and what they may assume: it does the same on both sides.
+pub const LARGE_COPY: &str = "large.copy";
+pub const LARGE_FILL: &str = "large.fill";
+pub fn repeat_name(size: u64) -> String {
+    format!("repeat.{size}")
+}
+
 /// Copies between two places that are the same or do not touch.
 pub fn copy(w: &mut Writer, to: &Value, from: &Value, size: &Value) {
     effect!(w, "call void @llvm.memcpy.p0.p0.i64(ptr ", to, ", ptr ", from, ", i64 ", size, ", i1 false)");
 }
 pub fn fill(w: &mut Writer, to: &Value, byte: &Value, size: &Value) {
     effect!(w, "call void @llvm.memset.p0.i64(ptr ", to, ", i8 ", byte, ", i64 ", size, ", i1 false)");
+}
+/// Stores the lowest `size` bytes of a number this many times in a row. Only in pieces.
+pub fn repeat(w: &mut Writer, to: &Value, v: &Value, size: u64, count: &Value) {
+    effect!(w, format!("call void @{}(ptr ", repeat_name(size)), to, format!(", i{} ", size * 8), v, ", i64 ", count, ")");
+}
+
+/// Ends a piece by calling the one at a cut.
+pub fn hand_on(w: &mut Writer, cut: usize, takes: &[(What, Word)], values: Vec<Value>, gives: &[Word]) {
+    let ty = result_type(gives);
+    let mut parts = vec![format!("call {ty} @{}(", pieces::name(cut)).into()];
+    for (i, ((_, word), v)) in takes.iter().zip(values).enumerate() {
+        parts.push(format!("{}{} ", if i > 0 { ", " } else { "" }, word.llvm()).into());
+        parts.push(v.into());
+    }
+    parts.push(")".into());
+    if gives.is_empty() {
+        w.effect(parts);
+        return w.ret("void", None);
+    }
+    let v = w.code(parts);
+    w.ret(&ty, Some(v));
+}
+/// `declare` lines for everything that pieces may call.
+pub fn piece_declarations(p: &Program, f: &Function, pieces: &Pieces) -> String {
+    let mut out = declarations(p, Names::Numbered, 0..p.functions.len());
+    let _ = writeln!(out, "declare void @{LARGE_COPY}(ptr, ptr, i64)\ndeclare void @{LARGE_FILL}(ptr, i8, i64)");
+    for size in [2, 4, 8] {
+        let _ = writeln!(out, "declare void @{}(ptr, i{}, i64)", repeat_name(size), size * 8);
+    }
+    let gives = result_type(&signature(f).1);
+    for cut in &pieces.cuts {
+        let takes: Vec<String> = pieces.takes(f, Some(*cut)).iter().map(|t| t.1.llvm()).collect();
+        let _ = writeln!(out, "declare {gives} @{}({})", pieces::name(*cut), takes.join(", "));
+    }
+    out
+}
+/// The first line of a piece.
+pub fn piece_header(f: &Function, takes: &[(What, Word)]) -> String {
+    let takes: Vec<String> = takes.iter().enumerate().map(|(i, t)| format!("{} %a{i}", t.1.llvm())).collect();
+    format!("{} @{ALONE}({})", result_type(&signature(f).1), takes.join(", "))
+}
+
+/// The piece that starts at a cut, or the first one, and the constants it uses.
+pub fn piece(p: &Program, id: usize, pieces: &Pieces, start: Option<usize>) -> Result<(String, Vec<Vec<u8>>), String> {
+    let f = &p.functions[id];
+    let takes = pieces.takes(f, start);
+    let mut w = Writer::new(piece_header(f, &takes));
+    w.names_large = true;
+    let given = |what: What| takes.iter().position(|t| t.0 == what).map(|i| Value::Const(format!("%a{i}")));
+    let mut stores = vec![];
+    let mut spots = vec![];
+    for (l, (home, d)) in pieces.homes.iter().zip(&f.locals).enumerate() {
+        let word = |w: &mut Writer, k: usize, ty: &str| {
+            let x = w.var(ty);
+            if let Some(v) = given(What::Word(l, k)) {
+                w.set(x, v);
+            }
+            x
+        };
+        spots.push(match home {
+            Home::Nothing => Spot::Nothing,
+            Home::Word => Spot::Word(word(&mut w, 0, &words(&d.ty)[0].llvm())),
+            Home::Pair => Spot::Pair(word(&mut w, 0, "ptr"), word(&mut w, 1, "i64")),
+            Home::Memory(_) => {
+                // Without an address there is nothing by this name, so it cannot be used.
+                let m = given(What::Memory(l)).unwrap_or(Value::Const(format!("%missing.{l}")));
+                if let Some(v) = given(What::Word(l, 0)) {
+                    stores.push((m.clone(), &d.ty, v));
+                }
+                Spot::Memory(m)
+            }
+        });
+    }
+    let mut x = Translator { p, f, w, spots, constants: vec![], names: Names::Numbered, id, out: given(What::Result) };
+    for (m, ty, v) in stores {
+        x.store(&m, ty, Got::Word(v));
+    }
+    let blocks: Vec<usize> = f.blocks.iter().map(|_| x.w.block()).collect();
+    let mut todo = vec![0];
+    match start {
+        Some(b) => x.block(b, &blocks),
+        None => x.w.goto(blocks[0]),
+    }
+    if let Some(b) = start {
+        todo = f.blocks[b].end.1.successors();
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(b) = todo.pop() {
+        if !seen.insert(b) {
+            continue;
+        }
+        x.w.cur = blocks[b];
+        if pieces.cuts.contains(&b) {
+            let next = pieces.takes(f, Some(b));
+            let values = next.iter().map(|t| x.carried(t.0)).collect();
+            hand_on(&mut x.w, b, &next, values, &signature(f).1);
+        } else {
+            x.block(b, &blocks);
+            todo.extend(f.blocks[b].end.1.successors());
+        }
+    }
+    if x.w.reads_unset() { Err("a variable may be used before it is set".into()) } else { Ok((x.w.write(), x.constants)) }
 }
 
 /// The whole program.
@@ -198,12 +318,9 @@ pub fn function(p: &Program, id: usize, names: Names) -> (String, Vec<Vec<u8>>) 
     }
     let blocks: Vec<usize> = f.blocks.iter().map(|_| x.w.block()).collect();
     x.w.goto(blocks[0]);
-    for (b, block) in f.blocks.iter().enumerate() {
+    for b in 0..f.blocks.len() {
         x.w.cur = blocks[b];
-        for (_, s) in &block.stmts {
-            x.stmt(s);
-        }
-        x.end(&block.end.1, &blocks);
+        x.block(b, &blocks);
     }
     (x.w.write(), x.constants)
 }
@@ -251,6 +368,29 @@ fn number(n: u64) -> Value {
 }
 
 impl Translator<'_> {
+    /// Writes a block of MIR to the current block.
+    fn block(&mut self, b: usize, blocks: &[usize]) {
+        let f = self.f;
+        for (_, s) in &f.blocks[b].stmts {
+            self.stmt(s);
+        }
+        self.end(&f.blocks[b].end.1, blocks);
+    }
+    /// What the next piece takes.
+    fn carried(&self, what: What) -> Value {
+        match what {
+            What::Result => self.out.clone().expect("a bulky result has an address"),
+            What::Word(l, k) => match (self.local(l), k) {
+                (Got::Word(v), 0) | (Got::Pair(v, _), 0) | (Got::Pair(_, v), 1) => v,
+                got => unreachable!("word {k} of {got:?}"),
+            },
+            What::Memory(l) => match self.local(l) {
+                Got::At(m) => m,
+                got => unreachable!("the address of {got:?}"),
+            },
+        }
+    }
+
     fn local(&self, l: Local) -> Got {
         match &self.spots[l] {
             Spot::Nothing => Got::Nothing,

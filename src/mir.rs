@@ -243,6 +243,9 @@ pub struct Contract {
     pub decreases: Option<Rc<Expr>>,
 }
 
+/// The most that is compared with machine code at a time.
+pub const MAX_WEIGHT: usize = 16;
+
 #[derive(Clone, Debug)]
 pub struct Function {
     pub name: String,
@@ -256,6 +259,36 @@ pub struct Function {
 }
 
 impl Function {
+    /// Splits long blocks, so that no part of a program gets too large to be compared with
+    /// its machine code.
+    pub fn split_blocks(&mut self) {
+        let mut b = 0;
+        while b < self.blocks.len() {
+            let mut sum = 0;
+            let mut fits = |(_, s): &(u32, Stmt)| {
+                sum += self.weight(s);
+                sum <= MAX_WEIGHT
+            };
+            let n = self.blocks[b].stmts.iter().take_while(|s| fits(s)).count().max(1);
+            if n < self.blocks[b].stmts.len() {
+                let stmts = self.blocks[b].stmts.split_off(n);
+                let next = self.blocks.len();
+                let end = std::mem::replace(&mut self.blocks[b].end, (stmts[0].0, End::Goto(next)));
+                self.blocks.push(Block { stmts, end, head: None });
+            }
+            b += 1;
+        }
+    }
+    /// How much work a statement is for the solver, most of all what goes on in memory.
+    pub fn weight(&self, s: &Stmt) -> usize {
+        match s {
+            Stmt::Assign(p, _) if p.proj.is_empty() && matches!(self.locals[p.local].ty, Ty::Adt(_) | Ty::Array(..)) => 4,
+            Stmt::Assign(p, _) if !p.proj.is_empty() => 2,
+            Stmt::Unpack(..) => 2,
+            Stmt::Assign(..) => 1,
+            Stmt::Dead(_) | Stmt::Proof(..) => 0,
+        }
+    }
     pub fn param_locals(&self) -> std::ops::RangeInclusive<Local> {
         1..=self.params
     }

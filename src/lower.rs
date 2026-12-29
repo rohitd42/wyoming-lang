@@ -85,6 +85,7 @@ pub fn lower(file: &File) -> Res<Module> {
         l.module.unused.push((f.line, f.name.clone()));
     }
     l.module.unused.sort();
+    l.module.program.functions.iter_mut().for_each(crate::mir::Function::split_blocks);
     Ok(l.module)
 }
 

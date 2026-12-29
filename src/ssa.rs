@@ -53,6 +53,9 @@ pub struct Writer {
     pub cur: usize,
     temps: usize,
     allocas: String,
+    /// Large copies and fills call something with a name, as solvers cannot look into
+    /// them.
+    pub names_large: bool,
 }
 
 /// `code!(w, "add i64 ", a, ", ", b)` writes an instruction made of text and values.
@@ -90,7 +93,7 @@ impl From<&Value> for Part {
 
 impl Writer {
     pub fn new(header: String) -> Writer {
-        Writer { header, vars: vec![], blocks: vec![Block::default()], cur: 0, temps: 0, allocas: String::new() }
+        Writer { header, vars: vec![], blocks: vec![Block::default()], cur: 0, temps: 0, allocas: String::new(), names_large: false }
     }
     pub fn var(&mut self, ty: &str) -> usize {
         self.vars.push(ty.into());
@@ -166,6 +169,28 @@ impl Writer {
         (read, set)
     }
 
+    /// Whether some variable may be read before it is set.
+    pub fn reads_unset(&self) -> bool {
+        // Those that are set on each way to a block. All, as long as there is no way.
+        let mut set: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::from([(0, BTreeSet::new())]);
+        let mut todo = vec![0];
+        while let Some(b) = todo.pop() {
+            let (read, own) = self.uses(&self.blocks[b]);
+            if !read.is_subset(&set[&b]) {
+                return true;
+            }
+            let after = &set[&b] | &own;
+            for n in &self.blocks[b].next {
+                let new = set.get(n).map_or(after.clone(), |old| old & &after);
+                if set.get(n) != Some(&new) {
+                    set.insert(*n, new);
+                    todo.push(*n);
+                }
+            }
+        }
+        false
+    }
+
     /// The finished function.
     pub fn write(&self) -> String {
         // Blocks in an order where a single predecessor comes first.
@@ -230,7 +255,8 @@ impl Writer {
                         now.insert(*x, v);
                     }
                     Op::Code(None, ps) => {
-                        let _ = writeln!(body, "  {}", text(ps, &now, &names));
+                        let text = text(ps, &now, &names);
+                        let _ = writeln!(body, "  {}", if self.names_large { crate::llvm::name_large(text) } else { text });
                     }
                     Op::Code(Some(t), ps) => {
                         let (name, text) = (format!("%t{t}"), text(ps, &now, &names));
