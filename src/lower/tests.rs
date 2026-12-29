@@ -90,3 +90,20 @@ fn what_is_not_supported_is_refused() {
     fails("spec fn g() -> int { 1 } fn f() { g(); }", "only exists in proofs");
     fails("struct S { a: u8 } fn f() { S { a: 1 }; }", "has to be used");
 }
+
+/// The same source always gives the same program, also with several functions in one line.
+#[test]
+fn the_order_of_functions_is_fixed() {
+    for _ in 0..50 {
+        let m = crate::driver::module("fn c() {} fn a() {} fn e() {} fn b() {}\nfn d() {}").unwrap();
+        let names: Vec<&str> = m.program.functions.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c", "e", "d"]);
+    }
+}
+#[test]
+fn the_first_mistake_is_reported() {
+    for _ in 0..50 {
+        let Err(e) = crate::driver::module("struct C { x: No }\nstruct A { x: No }\nstruct B { x: No }") else { panic!("this was accepted") };
+        assert_eq!(e.line, 1);
+    }
+}

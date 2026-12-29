@@ -122,5 +122,5 @@ fn jumps_and_calls_go_where_they_may() {
     // Into the middle of an instruction: other bytes, so another meaning.
     refuses_body(&[Inst::Jump(3), Inst::Set(RAX, 0xffff_ffff_ffff_ffff)], "unknown instruction");
     // The code does not end.
-    refuses(lift_all(insts(&[Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, 0), Inst::Move(RAX, RDI)]), &[]), "there is no code");
+    refuses(lift_all(insts(&[Inst::Push(RBP), Inst::Move(RBP, RSP), Inst::With(Alu::Sub, RSP, 0), Inst::Move(RAX, RDI)]), &[]), "into the next function");
 }

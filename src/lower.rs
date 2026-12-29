@@ -128,13 +128,16 @@ impl Lowerer {
     }
 
     /// Everything that is not generic is checked whether or not somebody uses it.
+    /// The order is that of the source, so that the same source gives the same program.
     fn start(&mut self) -> Res<()> {
         let mut functions: Vec<_> = self.functions.values().cloned().collect();
-        functions.sort_by_key(|f| f.line);
+        functions.sort_by_key(|f| (f.line, f.name.clone()));
         for f in functions.into_iter().filter(|f| f.generics.is_empty()) {
             self.instance(&f.name.clone(), f, HashMap::new(), &[])?;
         }
-        for t in self.module.types.clone().into_values().filter(|t| t.generics.is_empty()) {
+        let mut types: Vec<_> = self.module.types.values().cloned().collect();
+        types.sort_by_key(|t| (t.line, t.name.clone()));
+        for t in types.into_iter().filter(|t| t.generics.is_empty()) {
             self.adt(t.line, &t.name, vec![])?;
         }
         for i in self.impls.clone() {
