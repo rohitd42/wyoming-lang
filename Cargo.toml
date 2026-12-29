@@ -13,3 +13,7 @@ name = "wyo"
 path = "src/main.rs"
 
 [dependencies]
+
+# Proof search is slow without this, also in tests.
+[profile.dev]
+opt-level = 1
