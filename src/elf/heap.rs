@@ -15,8 +15,10 @@ pub const STATE: u64 = 0x7000_0000;
 /// Where the rest of the current piece starts and ends, then one list for each size.
 const NEXT: Mem = Mem::at(R9, 0);
 const END: Mem = Mem::at(R9, 8);
-const LISTS: i32 = 16;
-pub const STATE_SIZE: u64 = 16 + 8 * 16;
+/// Is 1 while a thread uses any of this. Only programs with threads look at it.
+const LOCK: Mem = Mem::at(R9, 16);
+const LISTS: i32 = 24;
+pub const STATE_SIZE: u64 = 24 + 8 * 16;
 
 const SMALLEST: u64 = 16;
 /// Larger blocks come from Linux.
@@ -37,12 +39,21 @@ fn compare(a: Reg, b: i32) -> Item {
     Inst::With(Alu::Compare, a, b, true).into()
 }
 
-/// Without memory the process ends, unlike in a program that could go on.
-fn no_memory() -> Vec<Item> {
-    let mut out: Vec<Item> = vec![Inst::Set(RDI, 2).into(), Item::Constant(RSI, 1)];
-    out.extend([Inst::Set(RDX, MEMORY_TEXT.len() as u64), Inst::Set(RAX, 1), Inst::Syscall].map(Item::from));
-    out.extend(exit(NO_MEMORY));
+/// Waits until no other thread is between this and `release`. Leaves `rdi` and `rsi`.
+fn acquire(shared: bool, label: usize) -> Vec<Item> {
+    if !shared {
+        return vec![];
+    }
+    let (again, done) = (label, label + 1);
+    let mut out: Vec<Item> = vec![Inst::Set(R9, STATE).into(), Item::Label(again), Inst::Set(RAX, 1).into(), Inst::Swap(LOCK, RAX).into()];
+    out.extend([compare(RAX, 0), Item::Branch(Cond::Equal, done)]);
+    // sched_yield, as the other one may not be running.
+    out.extend([Inst::Set(RAX, 24).into(), Inst::Syscall.into(), Item::Jump(again), Item::Label(done)]);
     out
+}
+/// Expects `STATE` in `r9`. Other threads see what was written before this.
+fn release(shared: bool) -> Vec<Item> {
+    if shared { vec![Inst::Set(R8, 0).into(), store(LOCK, R8)] } else { vec![] }
 }
 
 /// Gives `rsi` new bytes at `rax`, or goes to `fail`.
@@ -64,16 +75,21 @@ fn class(size: Reg, label: usize) -> Vec<Item> {
 }
 
 /// Gives `rdi` bytes at `rax`. For none, that is no address.
-pub fn new() -> Vec<Item> {
-    let (nothing, large, cut, more, fail, classes) = (0, 1, 2, 3, 4, 5);
+pub fn new(shared: bool) -> Vec<Item> {
+    let (nothing, large, cut, more, fail, classes, lock) = (0, 1, 2, 3, 4, 5, 7);
     let mut out = vec![compare(RDI, 0), Item::Branch(Cond::Equal, nothing), compare(RDI, LARGE), Item::Branch(Cond::Above, large)];
+    out.extend(acquire(shared, lock));
     out.extend(class(RDI, classes));
     // The first one in the list, if there is one.
     out.extend([load(RAX, Mem::at(RDX, 0)), compare(RAX, 0), Item::Branch(Cond::Equal, cut)]);
-    out.extend([load(R8, Mem::at(RAX, 0)), store(Mem::at(RDX, 0), R8), Inst::Return.into()]);
+    out.extend([load(R8, Mem::at(RAX, 0)), store(Mem::at(RDX, 0), R8)]);
+    out.extend(release(shared));
+    out.push(Inst::Return.into());
     out.extend([Item::Label(cut), load(RAX, NEXT), Inst::Address(R8, Mem { base: RAX, index: Some((RCX, 1)), plus: 0 }).into()]);
     out.extend([load(R10, END), Inst::Binary(Alu::Compare, R8, R10, true).into(), Item::Branch(Cond::Above, more)]);
-    out.extend([store(NEXT, R8), Inst::Return.into()]);
+    out.push(store(NEXT, R8));
+    out.extend(release(shared));
+    out.push(Inst::Return.into());
     out.extend([Item::Label(more), Inst::Push(RCX).into(), Inst::Set(RSI, PIECE).into()]);
     out.extend(from_linux(fail));
     out.extend([Inst::Set(R9, STATE).into(), store(NEXT, RAX), Inst::Address(R8, Mem::at(RAX, PIECE as i32)).into(), store(END, R8)]);
@@ -86,11 +102,14 @@ pub fn new() -> Vec<Item> {
 }
 
 /// Takes back the `rsi` bytes at `rdi`.
-pub fn free() -> Vec<Item> {
-    let (nothing, large, classes) = (0, 1, 2);
+pub fn free(shared: bool) -> Vec<Item> {
+    let (nothing, large, classes, lock) = (0, 1, 2, 4);
     let mut out = vec![compare(RSI, 0), Item::Branch(Cond::Equal, nothing), compare(RSI, LARGE), Item::Branch(Cond::Above, large)];
+    out.extend(acquire(shared, lock));
     out.extend(class(RSI, classes));
-    out.extend([load(RAX, Mem::at(RDX, 0)), store(Mem::at(RDI, 0), RAX), store(Mem::at(RDX, 0), RDI), Item::Label(nothing), Inst::Return.into()]);
+    out.extend([load(RAX, Mem::at(RDX, 0)), store(Mem::at(RDI, 0), RAX), store(Mem::at(RDX, 0), RDI)]);
+    out.extend(release(shared));
+    out.extend([Item::Label(nothing), Inst::Return.into()]);
     // munmap
     out.extend([Item::Label(large), Inst::Set(RAX, 11).into(), Inst::Syscall.into(), Inst::Return.into()]);
     out

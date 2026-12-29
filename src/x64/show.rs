@@ -94,6 +94,8 @@ impl fmt::Display for Inst {
             Inst::Branch(c, n) => write!(f, "j{} {n}", CONDS.iter().find(|x| x.0 == c).unwrap().2),
             Inst::Call(n) => write!(f, "call {n}"),
             Inst::Return => f.write_str("ret"),
+            Inst::Swap(m, r) => write!(f, "xchg {},{r}", at(m, 8)),
+            Inst::CallAt(r) => write!(f, "call {r}"),
             Inst::Push(r) => write!(f, "push {r}"),
             Inst::Pop(r) => write!(f, "pop {r}"),
             Inst::CopyBytes => f.write_str("rep movs BYTE PTR [rdi],BYTE PTR [rsi]"),

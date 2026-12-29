@@ -25,7 +25,7 @@ fn all() -> Vec<Inst> {
                 }
                 out.push(Inst::Store { to: at, from: a, size });
             }
-            out.extend([Inst::Move(a, b), Inst::Address(a, at)]);
+            out.extend([Inst::Move(a, b), Inst::Address(a, at), Inst::Swap(at, a)]);
             for wide in [false, true] {
                 out.extend([Inst::Multiply(a, b, wide), Inst::MultiplyBy(a, b, 10, wide), Inst::MultiplyBy(a, b, -1000, wide)]);
                 out.extend(ALU.iter().map(|op| Inst::Binary(op.0, a, b, wide)));
@@ -39,7 +39,7 @@ fn all() -> Vec<Inst> {
         out.extend(SHIFTS.iter().map(|s| Inst::ShiftBy(s.0, a, 1 + r.below(63) as u8)));
         out.extend(SHIFTS.iter().map(|s| Inst::Shift(s.0, a)));
         out.extend(CONDS.iter().map(|c| Inst::Flag(c.0, a)));
-        out.extend([Inst::MultiplyWide(a), Inst::Push(a), Inst::Pop(a)]);
+        out.extend([Inst::MultiplyWide(a), Inst::Push(a), Inst::Pop(a), Inst::CallAt(a)]);
         for (signed, wide) in [(false, false), (false, true), (true, false), (true, true)] {
             out.push(Inst::Divide { by: a, signed, wide });
         }

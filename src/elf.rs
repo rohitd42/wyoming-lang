@@ -4,13 +4,14 @@
 //! process. So is the header, by which Linux finds the code.
 
 mod heap;
+mod thread;
 #[cfg(test)]
 pub mod tests;
 
 use crate::codegen::{Code, Item, Region, Target};
 use crate::lift::Cut;
 use crate::layout::{COUNT, ROOM};
-use crate::mir::{Local, MAX_ELEMENTS};
+use crate::mir::{Local, MAX_ELEMENTS, Program};
 use crate::x64::{Alu, Cond, Inst, Mem, RAX, RCX, RDI, RDX, RSI, Reg};
 use std::collections::HashMap;
 
@@ -38,6 +39,9 @@ pub struct Executable {
     pub panic: u64,
     /// What gives memory, takes it back, and makes room in a `Vec`.
     pub heap: [u64; 3],
+    /// What waits for a thread, and for each function what starts it in one.
+    pub join: u64,
+    pub threads: Vec<Option<u64>>,
     /// For each function, where its constants are and their lengths.
     pub constants: Vec<Vec<(u64, u64)>>,
     pub regions: Vec<Vec<Region>>,
@@ -53,7 +57,7 @@ fn assemble(items: &[Item], start: u64, find: &dyn Fn(&Item) -> u64) -> (Vec<u8>
         Item::Jump(_) => Some(Inst::Jump(by)),
         Item::Branch(c, _) => Some(Inst::Branch(c, by)),
         Item::Call(_) => Some(Inst::Call(by)),
-        Item::Constant(r, _) => Some(Inst::Here(r, by)),
+        Item::Constant(r, _) | Item::Function(r, _) => Some(Inst::Here(r, by)),
     };
     // The length does not depend on the distance.
     let mut labels = HashMap::new();
@@ -69,13 +73,21 @@ fn assemble(items: &[Item], start: u64, find: &dyn Fn(&Item) -> u64) -> (Vec<u8>
         let end = start + out.len() as u64 + inst(i, 0).map_or(0, |i| i.encode().len() as u64);
         let to = match i {
             Item::Jump(l) | Item::Branch(_, l) => labels[l],
-            Item::Call(_) | Item::Constant(..) => find(i),
+            Item::Call(_) | Item::Constant(..) | Item::Function(..) => find(i),
             _ => end,
         };
         let by = i32::try_from(to as i64 - end as i64).expect("the executable is too large");
         out.extend(inst(i, by).map(|i| i.encode()).unwrap_or_default());
     }
     (out, labels)
+}
+
+/// Without memory the process ends, unlike in a program that could go on.
+fn no_memory() -> Vec<Item> {
+    let mut out: Vec<Item> = vec![Inst::Set(RDI, 2).into(), Item::Constant(RSI, 1)];
+    out.extend([Inst::Set(RDX, MEMORY_TEXT.len() as u64), Inst::Set(RAX, 1), Inst::Syscall].map(Item::from));
+    out.extend(exit(NO_MEMORY));
+    out
 }
 
 /// Calls `main` and ends the process.
@@ -123,9 +135,15 @@ fn read() -> Vec<Item> {
     out
 }
 
-pub fn executable(codes: &[Code], main: usize) -> Executable {
+pub fn executable(p: &Program, codes: &[Code], main: usize) -> Executable {
+    let in_thread: Vec<usize> = (0..codes.len()).filter(|f| p.functions[*f].in_thread).collect();
     let length = |items: &[Item]| assemble(items, 0, &|_| 0).0.len() as u64;
-    let runtime = [start(main), panic(), print(), read(), heap::new(), heap::free(), heap::grow()];
+    let shared = !in_thread.is_empty();
+    let mut runtime = vec![start(main), panic(), print(), read(), heap::new(shared), heap::free(shared), heap::grow()];
+    if shared {
+        runtime.extend([thread::spawn(), thread::join()]);
+        runtime.extend(in_thread.iter().map(|f| thread::start(*f)));
+    }
     let mut starts = vec![];
     let mut at = BASE + PAGE;
     for items in runtime.iter().chain(codes.iter().map(|c| &c.items)) {
@@ -152,11 +170,18 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
 
     let (panic, print, read, functions) = (starts[1], starts[2], starts[3], &starts[runtime.len()..]);
     let heap = [starts[4], starts[5], starts[6]];
+    // An address that nothing has, if there are no threads.
+    let [spawn, join] = if shared { [starts[7], starts[8]] } else { [0, 0] };
+    let mut threads = vec![None; codes.len()];
+    in_thread.iter().zip(&starts[runtime.len() - in_thread.len()..]).for_each(|(f, at)| threads[*f] = Some(*at));
     let mut text = vec![];
     let mut cuts = vec![];
     for (k, items) in runtime.iter().chain(codes.iter().map(|c| &c.items)).enumerate() {
         let find = |i: &Item| match i {
-            Item::Call(Target::Function(f)) => functions[*f],
+            Item::Call(Target::Function(f)) => threads[*f].unwrap_or(functions[*f]),
+            Item::Function(_, f) => functions[*f],
+            Item::Call(Target::Spawn) => spawn,
+            Item::Call(Target::Join) => join,
             Item::Call(Target::Print) => print,
             Item::Call(Target::Read) => read,
             Item::Call(Target::Panic) => panic,
@@ -179,7 +204,7 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
     file.resize((data - BASE) as usize, 0);
     file.extend(&bytes);
     let ends = functions[1..].iter().copied().chain([text_end]);
-    Executable { file, functions: functions.iter().copied().zip(ends).collect(), print, read, panic, heap, constants, regions: codes.iter().map(|c| c.regions.clone()).collect(), owners: codes.iter().map(|c| c.owners.clone()).collect(), cuts }
+    Executable { file, functions: functions.iter().copied().zip(ends).collect(), print, read, panic, heap, join, threads, constants, regions: codes.iter().map(|c| c.regions.clone()).collect(), owners: codes.iter().map(|c| c.owners.clone()).collect(), cuts }
 }
 
 fn header(entry: u64, text: u64, data: u64, size: u64) -> Vec<u8> {

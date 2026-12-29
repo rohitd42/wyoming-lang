@@ -120,6 +120,10 @@ pub enum Inst {
     Load { to: Reg, from: Mem, size: u8, signed: bool },
     Store { to: Mem, from: Reg, size: u8 },
     Address(Reg, Mem),
+    /// Swaps eight bytes with memory, at once for all threads.
+    Swap(Mem, Reg),
+    /// Calls the function at this address.
+    CallAt(Reg),
     /// The address of something in the file.
     Here(Reg, i32),
     /// The last part of this and the next ones tells whether they are about 64 bits.
@@ -245,6 +249,8 @@ impl Inst {
             Inst::Branch(c, n) => long(&[0x0f, 0x80 | c.code()], n),
             Inst::Call(n) => long(&[0xe8], n),
             Inst::Return => vec![0xc3],
+            Inst::Swap(m, r) => memory(true, &[0x87], r, m, &[]),
+            Inst::CallAt(r) => [rex(false, Reg(0), r, &[]).into_iter().collect(), vec![0xff, 0xd0 | r.0 & 7]].concat(),
             Inst::Push(r) => [rex(false, Reg(0), r, &[]).into_iter().collect(), vec![0x50 | r.0 & 7]].concat(),
             Inst::Pop(r) => [rex(false, Reg(0), r, &[]).into_iter().collect(), vec![0x58 | r.0 & 7]].concat(),
             Inst::CopyBytes => vec![0xf3, 0xa4],
@@ -399,6 +405,11 @@ fn read(bytes: &[u8]) -> Option<Inst> {
             let (m, _, to, _) = operands(1)?;
             Inst::Shift(SHIFTS.iter().find(|s| s.1 == m >> 3 & 7)?.0, to)
         }
+        0x87 => match operands(1)? {
+            (_, r, _, Some(m)) => Inst::Swap(m, r),
+            _ => return None,
+        },
+        0xff => Inst::CallAt(operands(1)?.2),
         0x99 => Inst::Sign { wide },
         0xe9 => Inst::Jump(long(1)?),
         0xe8 => Inst::Call(long(1)?),
