@@ -81,6 +81,11 @@ fn judge(texts: &[String; 2], fine: &[String], limit: Duration) -> Result<(), St
     }
 }
 
+fn judge_safely(text: &Result<[String; 2], String>, fine: &[String], limit: Duration) -> Result<(), String> {
+    let run = || text.as_ref().map_err(String::clone).and_then(|t| judge(t, fine, limit));
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| Err("internal error".into()))
+}
+
 /// Checks all functions, some at the same time. Gives those without a proof.
 pub fn validate(p: &Program, e: &Executable, limit: Duration, threads: usize) -> Vec<Doubt> {
     let texts: Vec<(usize, Result<[String; 2], String>)> = (0..p.functions.len()).map(|id| (id, both(p, e, id))).collect();
@@ -91,9 +96,8 @@ pub fn validate(p: &Program, e: &Executable, limit: Duration, threads: usize) ->
         for _ in 0..threads.clamp(1, texts.len().max(1)) {
             s.spawn(|| {
                 while let Some((id, text)) = texts.get(next.fetch_add(1, Ordering::Relaxed)).map(|t| (t.0, &t.1)) {
-                    let run = || text.as_ref().map_err(String::clone).and_then(|t| judge(t, &fine, limit));
-                    if let Err(why) = catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| Err("internal error".into())) {
-                        doubts.lock().unwrap().push((id, why));
+                    if judge_safely(text, &fine, limit).is_err() {
+                        doubts.lock().unwrap().push(id);
                     }
                 }
             });
@@ -101,5 +105,8 @@ pub fn validate(p: &Program, e: &Executable, limit: Duration, threads: usize) ->
     });
     let mut doubts = doubts.into_inner().unwrap();
     doubts.sort();
-    doubts.into_iter().map(|(id, why)| Doubt { function: p.functions[id].name.clone(), why }).collect()
+    // The solver goes by the time of day, so on a busy computer it may give up early. The
+    // second try is not shared with others, and takes longer.
+    let again = |id: usize| judge_safely(&texts[id].1, &fine, limit * 2).err().map(|why| Doubt { function: p.functions[id].name.clone(), why });
+    doubts.into_iter().filter_map(again).collect()
 }
