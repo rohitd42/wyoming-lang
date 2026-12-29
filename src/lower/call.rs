@@ -2,7 +2,7 @@
 
 use super::body::Cx;
 use super::*;
-use crate::mir::{End, Named, Operand, Place, Proj, Rvalue, USIZE};
+use crate::mir::{End, Named, Operand, Place, Promises, Proj, Rvalue, USIZE};
 use crate::syntax::{BinOp, Block, Closure, Function, Param};
 
 type Value = (Operand, Ty);
@@ -329,7 +329,8 @@ impl Cx<'_> {
             params,
             ret,
             contract: c.contract.clone(),
-            promises: self.f.promises,
+            // Input and output have to be in a function that says so.
+            promises: Promises { io: false, ..self.f.promises },
             body: Some(body),
         };
         let function = self.l.instance(&name, Rc::new(f), subst, &[])?;

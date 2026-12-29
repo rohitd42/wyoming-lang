@@ -76,7 +76,7 @@ fn apply<F: Fn(i64) -> i64>(f: F, n: i64) -> i64 { f(n) }
 fn mirror(p: Point) -> Point { Point { x: p.y as i32, tag: p.tag, y: p.x as i64, on: p.on } }
 
 #[io]
-fn main() {
+fn lists() {
     let mut a = [5i16, -3, 9, 0, -300, 7];
     sort(&mut a);
     for i in 0..a.len() { show(a[i] as i64); }
@@ -84,7 +84,10 @@ fn main() {
     show(m.len() as i64);
     match first(m) { Option::Some(n) => show(n as i64), Option::None => print!("none\n") }
     match first(&a[2..2]) { Option::Some(n) => show(n as i64), Option::None => print!("none\n") }
+}
 
+#[io]
+fn numbers() {
     let mut b = 100u8;
     bump(&mut b);
     bump(&mut b);
@@ -96,18 +99,30 @@ fn main() {
     show((-17i64 / 5) * 100 + (-17i64 % 5));
     show((-100i8 >> 2) as i64);
     show((1u16 << 15) as i64);
+}
 
+#[io]
+fn points() {
     let p = Point { x: 3, tag: 4, y: -50, on: true };
     let mut q = moved(p, 10);
     q = mirror(q);
     show(q.x as i64);
     show(q.y);
     show((q.on as u8) as i64);
+}
+
+#[io]
+fn shapes() {
+    let p = Point { x: 3, tag: 4, y: -50, on: true };
+    let q = Point { x: -50, tag: 4, y: 13, on: false };
     let shapes = [Shape::Nothing, Shape::Dot(p), Shape::Row(q, 3), Shape::Flags([true, false, false])];
     let mut total = 0i64;
     for i in 0..4 { total = total * 10 + shapes[i].area(); }
     show(total);
+}
 
+#[io]
+fn rest() {
     let k = 1000i64;
     show(apply(|n: i64| n * 2 + k, 21));
     let mut grid = [[1u32; 5]; 4];
@@ -120,6 +135,16 @@ fn main() {
     let bits = [true; 9];
     let zeros = [0u64; 100];
     show((bits[8] as i64) + (zeros[99] as i64));
+}
+
+#[io]
+fn main() {
+    lists();
+    numbers();
+    points();
+    shapes();
+    rest();
+    let a = [0i16, 1];
     // Out of bounds, so nothing after this runs.
     if a[a.len()] > 0 { print!("never\n"); }
     print!("nor this\n");
