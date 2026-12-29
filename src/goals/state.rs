@@ -1,0 +1,44 @@
+//! What is known at one point of a path.
+
+use crate::logic::*;
+use crate::mir::Local;
+use std::collections::{BTreeSet, HashMap};
+
+/// The value of a local. For references, the value they lead to.
+#[derive(Clone, Copy, Debug)]
+pub struct Val {
+    pub now: Term,
+    /// For mutable references: the value when the borrow ends.
+    pub end: Option<Term>,
+}
+impl Val {
+    pub fn plain(now: Term) -> Val {
+        Val { now, end: None }
+    }
+}
+
+#[derive(Clone)]
+pub struct State {
+    pub locals: Vec<Option<Val>>,
+    pub facts: Vec<Term>,
+    pub ghosts: HashMap<u32, Term>,
+    /// All bytes printed since the program started.
+    pub output: Term,
+    /// References whose final value has been settled.
+    pub finished: BTreeSet<Local>,
+    /// The loops around, with their measure at the start of this round.
+    pub loops: Vec<(usize, Option<Term>)>,
+    /// Which enum the number of a variant came from.
+    pub discriminants: HashMap<Local, Term>,
+}
+
+impl State {
+    pub fn default_with(output: Term) -> State {
+        State { locals: vec![], facts: vec![], ghosts: HashMap::new(), output, finished: BTreeSet::new(), loops: vec![], discriminants: HashMap::new() }
+    }
+    pub fn learn(&mut self, fact: Term) {
+        if fact != boolean(true) && !self.facts.contains(&fact) {
+            self.facts.push(fact);
+        }
+    }
+}
