@@ -11,11 +11,11 @@ fn seq(name: &str) -> Term {
 }
 #[track_caller]
 fn yes(facts: &[Term], claim: Term) {
-    let start = Instant::now();
+    let start = clock();
     if let Err(f) = prove(&Goal { facts: facts.to_vec(), claim }, LIMIT) {
         panic!("not proven: {claim}\nstuck at {:?}", f.facts);
     }
-    assert!(start.elapsed() < Duration::from_secs(3), "{claim} took {:?}", start.elapsed());
+    assert!((clock() - start) < Duration::from_secs(3), "{claim} took {:?}", (clock() - start));
 }
 #[track_caller]
 fn no(facts: &[Term], claim: Term) {
@@ -33,7 +33,7 @@ fn above() -> impl Fn(Term, Term) -> Term {
         .into_iter()
         .map(|g| {
             let facts = g.facts.iter().copied().chain([not(g.claim)]).collect();
-            Search { depth: 0, deadline: Instant::now() + LIMIT, stuck: None }.refute(State::new(facts), 0).expect("ends")
+            Search { depth: 0, deadline: clock() + LIMIT, stuck: None }.refute(State::new(facts), 0).expect("ends")
         })
         .collect();
     define(id, body, len(s), &proofs).unwrap();

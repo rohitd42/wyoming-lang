@@ -15,7 +15,7 @@ use crate::kernel::{End, Goal, Proof, Step, Theorem, check, check_from};
 use crate::logic::*;
 use split::Next;
 use state::State;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How often recursive definitions are unfolded, one attempt after the other. Often
 /// the lemmas are enough, and unfolding would only get in the way.
@@ -28,10 +28,21 @@ pub struct Failure {
     pub out_of_time: bool,
 }
 
+/// The time this thread has been running. Unlike the time of day, this does not depend on
+/// what else the computer does, and so neither does whether a proof is found in time.
+fn clock() -> Duration {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `t` is valid for writing, and this clock exists on every Linux.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    assert_eq!(failed, 0, "there is no clock");
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
 pub struct Search {
     /// How deep to unfold recursive functions.
     depth: u32,
-    deadline: Instant,
+    /// By `clock`.
+    deadline: Duration,
     stuck: Option<Vec<Term>>,
 }
 
@@ -42,7 +53,7 @@ pub fn prove(goal: &Goal, limit: Duration) -> Result<Theorem, Failure> {
 }
 
 pub fn find(goal: &Goal, limit: Duration) -> Result<Proof, Failure> {
-    let start = Instant::now();
+    let start = clock();
     let mut stuck = None;
     for (i, depth) in DEPTHS.into_iter().enumerate() {
         // Earlier attempts leave time for later ones.
@@ -54,7 +65,7 @@ pub fn find(goal: &Goal, limit: Duration) -> Result<Proof, Failure> {
         }
         stuck = search.stuck.or(stuck);
     }
-    Err(Failure { facts: stuck.unwrap_or_default(), out_of_time: Instant::now() >= start + limit })
+    Err(Failure { facts: stuck.unwrap_or_default(), out_of_time: clock() >= start + limit })
 }
 
 impl Search {
@@ -62,7 +73,7 @@ impl Search {
         // First halves of case distinctions, whose second half is the rest of the search.
         let mut cases: Vec<(Vec<Step>, Term, Proof)> = vec![];
         loop {
-            if Instant::now() >= self.deadline || nesting > MAX_NESTING {
+            if clock() >= self.deadline || nesting > MAX_NESTING {
                 return None;
             }
             let done = s.settle(self.depth);

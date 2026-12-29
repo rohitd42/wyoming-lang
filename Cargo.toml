@@ -14,9 +14,14 @@ name = "wyo"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 # The last step: proves that the machine code does what the program says.
 proof-compiler = { git = "https://github.com/rohitd42/proof-compiler", rev = "56084a0" }
 
 # Proof search is slow without this, also in tests.
 [profile.dev]
 opt-level = 1
+
+[profile.release]
+# A checker must not go on with a number that has wrapped around.
+overflow-checks = true
