@@ -108,3 +108,49 @@ fn definitions() {
     yes(&facts, eq(add(add(n, int(1)), above(drop(s, add(i, int(1))), m)), above(s, m)));
     no(&facts, eq(add(n, above(drop(s, add(i, int(1))), m)), above(s, m)));
 }
+
+/// What was tried before must not decide what is found.
+#[test]
+fn searches_start_afresh() {
+    reset();
+    let [x, y] = ["x", "y"].map(|n| var(n, Sort::Int));
+    let (old, first) = (add(x, y), mark());
+    let new = mul(x, y);
+    let next = mul(new, y);
+    assert!(new < next);
+    forget_since(first);
+    // The other way around this time.
+    let next_again = mul(mul(y, x), y);
+    assert_eq!(add(y, x), old);
+    assert!(next_again > next && next.to_string() == next_again.to_string());
+    let goal = Goal { facts: vec![le(int(0), x), le(int(0), y)], claim: le(int(0), mul(x, y)) };
+    let ids = [(); 2].map(|()| {
+        let before = mark();
+        prove(&goal, LIMIT).map(|_| mark() - before).unwrap_or_else(|_| panic!("not proven"))
+    });
+    assert_eq!(ids[0], ids[1]);
+}
+
+/// Neither the time of day nor other programs decide whether there is a proof.
+#[test]
+fn searches_always_take_the_same_work() {
+    let once = || {
+        reset();
+        let s = var("s", Sort::seq(Sort::Int));
+        let [i, j, k] = ["i", "j", "k"].map(|n| var(n, Sort::Int));
+        let sorted = forall(i, forall(j, implies(all([le(int(0), i), lt(i, j), lt(j, len(s))]), le(get(s, i), get(s, j)))));
+        let goal = Goal { facts: vec![sorted, le(int(1), k), lt(add(k, int(1)), len(s))], claim: le(get(s, sub(k, int(1))), get(s, add(k, int(1)))) };
+        let before = work();
+        assert!(prove(&goal, LIMIT).is_ok());
+        // This one has no proof, and takes all of its time.
+        let wrong = Goal { claim: lt(get(s, sub(k, int(1))), get(s, k)), ..goal };
+        assert!(prove(&wrong, Duration::from_millis(50)).is_err());
+        work() - before
+    };
+    let first = once();
+    let others: Vec<u64> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..8).map(|_| s.spawn(once)).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert!(others.iter().all(|n| *n == first), "{first} {others:?}");
+}

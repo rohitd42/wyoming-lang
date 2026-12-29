@@ -12,7 +12,7 @@ pub use build::*;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -31,7 +31,7 @@ impl Sort {
     }
 }
 
-/// A term. Equal terms have equal numbers.
+/// A term. Equal terms have equal numbers, unless some were forgotten in between.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Term(u32);
 
@@ -79,6 +79,8 @@ pub enum Op {
     /// Field of a variant.
     Field(u32, u32),
     Is(u32),
+    /// How deeply a datatype or sequence is nested: more than anything inside of it.
+    Height,
     /// An entry of the table of functions.
     Fn(u32),
 }
@@ -116,6 +118,16 @@ struct Store {
 
 thread_local! {
     static STORE: RefCell<Store> = RefCell::default();
+    static WORK: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How often this thread has looked at terms or made them. Unlike time, this is the same on
+/// every computer.
+pub fn work() -> u64 {
+    WORK.get()
+}
+pub fn add_work(n: u64) {
+    WORK.set(WORK.get() + n);
 }
 
 /// Forgets everything. Terms made before must not be used again.
@@ -123,8 +135,27 @@ pub fn reset() {
     STORE.with(|s| *s.borrow_mut() = Store::default());
 }
 
+/// A point in time, for `forget_since`.
+pub fn mark() -> usize {
+    STORE.with(|s| s.borrow().nodes.len())
+}
+/// Makes the terms since then anew when they are needed again. The order of terms depends on
+/// when they were made, and a search should not go another way because of what was tried
+/// before. The old ones stay what they are, as their numbers are not used again.
+pub fn forget_since(mark: usize) {
+    STORE.with(|s| {
+        let Store { nodes, index, .. } = &mut *s.borrow_mut();
+        for (k, n) in nodes.iter().enumerate().skip(mark) {
+            if index.get(n) == Some(&Term(k as u32)) {
+                index.remove(n);
+            }
+        }
+    });
+}
+
 fn intern(op: Op, args: Vec<Term>, sort: Sort) -> Term {
     let node = Node { op, args, sort };
+    add_work(1);
     STORE.with(|s| {
         let mut s = s.borrow_mut();
         if let Some(&t) = s.index.get(&node) {
@@ -144,6 +175,15 @@ pub fn declare_data(data: Data) -> Sort {
         s.data.push(Rc::new(data));
         Sort::Data(s.data.len() as u32 - 1)
     })
+}
+
+/// Sets the variants of a datatype that was declared without them, because they contain
+/// it. There has to be a value of finite height.
+pub fn define_data(sort: &Sort, variants: Vec<(String, Vec<(String, Sort)>)>) {
+    let old = data(sort);
+    assert!(old.variants.is_empty(), "{} is defined already", old.name);
+    let Sort::Data(id) = sort else { unreachable!() };
+    STORE.with(|s| s.borrow_mut().data[*id as usize] = Rc::new(Data { name: old.name.clone(), variants }));
 }
 
 pub fn data(sort: &Sort) -> Rc<Data> {
@@ -174,6 +214,7 @@ pub(crate) fn set_body(id: u32, body: Term) {
 
 impl Term {
     pub fn node(self) -> Rc<Node> {
+        add_work(1);
         STORE.with(|s| s.borrow().nodes[self.0 as usize].clone())
     }
     pub fn sort(self) -> Sort {

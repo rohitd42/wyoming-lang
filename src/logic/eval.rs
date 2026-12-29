@@ -36,7 +36,33 @@ pub fn default(sort: &Sort) -> Value {
         Sort::Int => Value::Int(0),
         Sort::Bool => Value::Bool(false),
         Sort::Seq(_) => Value::Seq(vec![]),
-        Sort::Data(_) => Value::Data(0, data(sort).variants[0].1.iter().map(|(_, s)| default(s)).collect()),
+        Sort::Data(_) => plain(sort, &mut vec![]).expect("every datatype has a finite value"),
+    }
+}
+/// A value that does not go through the same type twice.
+fn plain(sort: &Sort, around: &mut Vec<Sort>) -> Option<Value> {
+    if !matches!(sort, Sort::Data(_)) {
+        return Some(default(sort));
+    }
+    if around.contains(sort) {
+        return None;
+    }
+    around.push(sort.clone());
+    let d = data(sort);
+    let mut found = None;
+    for (v, (_, fields)) in d.variants.iter().enumerate() {
+        if let Some(fields) = fields.iter().map(|(_, s)| plain(s, around)).collect() {
+            found = Some(Value::Data(v as u32, fields));
+            break;
+        }
+    }
+    around.pop();
+    found
+}
+fn height(v: &Value) -> i128 {
+    match v {
+        Value::Int(_) | Value::Bool(_) => 0,
+        Value::Seq(parts) | Value::Data(_, parts) => 1 + parts.iter().map(height).max().unwrap_or(0),
     }
 }
 
@@ -156,6 +182,7 @@ pub fn meaning(op: &Op, a: &[Value], sort: &Sort) -> Option<Value> {
             let (s, t) = (a[0].seq(), a[1].seq());
             Value::Int(s.iter().zip(t).position(|(x, y)| x != y).unwrap_or(0) as i128)
         }
+        Op::Height => Value::Int(height(&a[0])),
         Op::Ctor(v) => Value::Data(*v, a.to_vec()),
         Op::Field(v, i) => match &a[0] {
             Value::Data(w, fields) if w == v => fields[*i as usize].clone(),

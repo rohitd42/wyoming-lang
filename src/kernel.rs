@@ -214,6 +214,13 @@ fn calls(id: u32, t: Term) -> bool {
 pub fn termination_goals(id: u32, body: Term, measure: Term) -> Vec<Goal> {
     fn visit(id: u32, t: Term, facts: &mut Vec<Term>, measure: Term, params: &[Term], out: &mut Vec<Goal>) {
         let n = t.node();
+        if let Op::Forall(_, sort) = &n.op {
+            // For any value, by a name that is not used yet. The same one each time, as
+            // the proofs mention it.
+            let mut names = (0..).map(|k| var(&format!("any'{k}"), sort.clone()));
+            let any = names.find(|x| !facts.iter().chain([&t, &measure]).any(|f| occurs(*x, *f))).unwrap();
+            return visit(id, instantiate(t, any), facts, measure, params, out);
+        }
         if let Op::Fn(f) = n.op
             && f == id
         {

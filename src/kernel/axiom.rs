@@ -33,12 +33,14 @@ pub enum Axiom {
     Variants(Term),
     /// A value of a variant is that variant with its fields.
     Fields(Term, u32),
+    /// Heights are not negative, and what is inside of a value is less high.
+    Height(Term),
 }
 
 impl Axiom {
     pub fn subjects(&self) -> Vec<Term> {
         match *self {
-            Axiom::Ite(t) | Axiom::Bits(t) | Axiom::Length(t) | Axiom::Element(t) | Axiom::Part(t) | Axiom::Variants(t) | Axiom::Fields(t, _) => vec![t],
+            Axiom::Ite(t) | Axiom::Bits(t) | Axiom::Length(t) | Axiom::Element(t) | Axiom::Part(t) | Axiom::Variants(t) | Axiom::Fields(t, _) | Axiom::Height(t) => vec![t],
             Axiom::Order(a, b) | Axiom::Division(a, b) | Axiom::Product(a, b) | Axiom::Different(a, b) => vec![a, b],
             Axiom::Halves(a, b) | Axiom::TakeMore(a, b) | Axiom::DropLess(a, b) => vec![a, b],
         }
@@ -150,8 +152,22 @@ impl Axiom {
                 let fields = (0..fields.len() as u32).map(|i| field(x, v, i)).collect();
                 implies(is(x, v), eq(x, ctor(&sort, v, fields)))
             }
+            Axiom::Height(x) if matches!(x.sort(), Sort::Data(_) | Sort::Seq(_)) => {
+                let n = x.node();
+                let nested = |t: &Term| matches!(t.sort(), Sort::Data(_) | Sort::Seq(_));
+                let below = |inner: Term, outer: Term| lt(height(inner), height(outer));
+                let place = match n.op {
+                    Op::Field(v, _) => implies(is(n.args[0], v), below(x, n.args[0])),
+                    Op::Get => implies(and(le(zero, n.args[1]), lt(n.args[1], len(n.args[0]))), below(x, n.args[0])),
+                    Op::Take | Op::Drop => le(height(x), height(n.args[0])),
+                    Op::Append => all(n.args.iter().map(|a| le(height(*a), height(x)))),
+                    Op::Ctor(_) | Op::Unit => all(n.args.iter().filter(|a| nested(a)).map(|a| below(*a, x))),
+                    _ => boolean(true),
+                };
+                and(le(zero, height(x)), place)
+            }
             Axiom::Order(t, _) | Axiom::Division(t, _) | Axiom::Product(t, _) | Axiom::Length(t) | Axiom::Different(t, _) => return wrong(t),
-            Axiom::Halves(t, _) | Axiom::TakeMore(t, _) | Axiom::DropLess(t, _) | Axiom::Variants(t) | Axiom::Fields(t, _) => return wrong(t),
+            Axiom::Halves(t, _) | Axiom::TakeMore(t, _) | Axiom::DropLess(t, _) | Axiom::Variants(t) | Axiom::Fields(t, _) | Axiom::Height(t) => return wrong(t),
         })
     }
 }

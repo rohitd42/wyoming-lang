@@ -258,6 +258,11 @@ pub fn is(x: Term, variant: u32) -> Term {
     }
 }
 
+pub fn height(x: Term) -> Term {
+    assert!(matches!(x.sort(), Sort::Data(_) | Sort::Seq(_)), "height of {x:?}");
+    intern(Op::Height, vec![x], Sort::Int)
+}
+
 // Rewriting.
 
 /// Makes the same term with other parts, which brings it back to normal form.
@@ -299,6 +304,7 @@ pub fn rebuild(t: Term, part: &mut dyn FnMut(Term) -> Term) -> Term {
         Op::Ctor(v) => ctor(&n.sort, *v, a),
         Op::Field(v, i) => field(a[0], *v, *i),
         Op::Is(v) => is(a[0], *v),
+        Op::Height => height(a[0]),
         Op::Fn(f) => apply(*f, a),
         Op::Var(_) | Op::Bound(_) | Op::True | Op::False | Op::Empty | Op::Poly(..) => unreachable!(),
     }

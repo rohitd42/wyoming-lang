@@ -1,6 +1,7 @@
 //! Linear arithmetic by the simplex method. Not trusted: a contradiction comes with
 //! the factors that show it, and the kernel adds them up again.
 
+use crate::logic::add_work;
 use std::cmp::Ordering;
 
 /// A fraction in lowest terms with a positive denominator.
@@ -143,6 +144,7 @@ impl Simplex<'_> {
                 }
             }
             let Some(c) = column else { return self.explain(r, raise) };
+            add_work((self.basic.len() * self.others.len()) as u64 / 8);
             self.pivot(r, c, target)?;
         }
         None

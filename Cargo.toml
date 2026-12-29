@@ -14,7 +14,6 @@ name = "wyo"
 path = "src/main.rs"
 
 [dependencies]
-libc = "0.2"
 # The last step: proves that the machine code does what the program says.
 proof-compiler = { git = "https://github.com/rohitd42/proof-compiler", rev = "56084a0" }
 

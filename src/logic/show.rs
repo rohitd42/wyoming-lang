@@ -56,6 +56,7 @@ impl Display for Term {
             Op::Empty => write!(f, "[]"),
             Op::Unit => write!(f, "[{}]", a[0]),
             Op::Len => call(f, "len"),
+            Op::Height => call(f, "height"),
             Op::Update => call(f, "update"),
             Op::Take => call(f, "take"),
             Op::Drop => call(f, "drop"),

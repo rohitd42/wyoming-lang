@@ -55,6 +55,46 @@ fn axioms_hold() {
     assert!(tried.iter().all(|n| *n > 500), "{tried:?}");
 }
 
+fn some_tree(r: &mut Random, depth: u32) -> Value {
+    if depth == 0 || r.below(3) == 0 {
+        return Value::Data(0, vec![Value::Int(r.below(3) as i128)]);
+    }
+    let kids = (0..r.below(4)).map(|_| some_tree(r, depth - 1)).collect();
+    Value::Data(1, vec![Value::Seq(kids), some_tree(r, depth - 1)])
+}
+
+/// Proofs about types that contain themselves end because of this.
+#[test]
+fn what_is_inside_is_less_high() {
+    reset();
+    let tree = declare_data(Data { name: "Tree".into(), variants: vec![] });
+    let trees = Sort::seq(tree.clone());
+    define_data(&tree, vec![("Leaf".into(), vec![("n".into(), Sort::Int)]), ("Node".into(), vec![("kids".into(), trees.clone()), ("last".into(), tree.clone())])]);
+    let [i, j] = ["i", "j"].map(|n| var(n, Sort::Int));
+    let [s, t] = ["s", "t"].map(|n| var(n, trees.clone()));
+    let x = var("x", tree.clone());
+    // Also fields of another variant, and elements that are not there.
+    let terms = [x, s, field(x, 1, 0), field(x, 1, 1), get(s, i), get(field(x, 1, 0), i), take(s, i), drop(s, i), append(s, t), update(s, i, x), unit(x), ctor(&tree, 1, vec![s, x]), ctor(&tree, 0, vec![i])];
+    let statements: Vec<Term> = terms.iter().map(|t| Axiom::Height(*t).statement().unwrap()).collect();
+    assert!(Axiom::Height(i).statement().is_err());
+    let mut tried = vec![0; statements.len()];
+    let r = &mut Random::new(5);
+    for _ in 0..3000 {
+        let mut values = Values::from([i, j].map(|x| (x, Value::Int(r.below(7) as i128 - 2))));
+        for v in [s, t] {
+            values.insert(v, Value::Seq((0..r.below(4)).map(|_| some_tree(r, 2)).collect()));
+        }
+        values.insert(x, some_tree(r, 3));
+        for (statement, n) in statements.iter().zip(&mut tried) {
+            if let Some(v) = eval(*statement, &values) {
+                assert_eq!(v, Value::Bool(true), "{statement} for {values:?}");
+                *n += 1;
+            }
+        }
+    }
+    assert!(tried.iter().all(|n| *n > 500), "{tried:?}");
+}
+
 fn closed_by(steps: Vec<Step>) -> Proof {
     Proof { steps, end: End::Contradiction }
 }

@@ -1,5 +1,6 @@
 //! The facts of one branch of the search, and everything that follows without cases.
 
+use super::clock;
 use super::arith::{Answer, Fraction, Row, solve};
 use crate::kernel::closure::Closure;
 use crate::kernel::{Axiom, Step, apply_step, reduce};
@@ -7,6 +8,7 @@ use crate::logic::*;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 const MAX_COMPUTED: usize = 200;
 
@@ -28,6 +30,8 @@ pub struct State {
     pub broken: bool,
     /// Values for sums that fit all inequalities.
     pub model: HashMap<Monomial, Fraction>,
+    /// By `clock`.
+    deadline: Duration,
 }
 
 /// All parts of a term that contain no bound variable.
@@ -49,9 +53,14 @@ fn is_recursive(id: u32) -> bool {
 }
 
 impl State {
+    #[cfg(test)]
     pub fn new(facts: Vec<Term>) -> State {
         let live = (0..facts.len()).collect();
-        let known = facts.iter().copied().collect();
+        State::with_live(facts, live, Duration::MAX)
+    }
+    /// Only looks at some of the facts.
+    pub fn with_live(facts: Vec<Term>, live: Vec<usize>, deadline: Duration) -> State {
+        let known = live.iter().map(|i| facts[*i]).collect();
         let mut s = State {
             facts,
             live,
@@ -64,6 +73,7 @@ impl State {
             closure: None,
             broken: false,
             model: HashMap::new(),
+            deadline,
         };
         for f in s.facts.clone() {
             s.set_level(f, 0);
@@ -106,13 +116,26 @@ impl State {
         self.facts.push(fact);
     }
 
+    /// Whether the time is up, which ends the search. A single round can take long, so its
+    /// parts ask as well.
+    pub fn is_late(&mut self) -> bool {
+        self.broken |= clock() >= self.deadline;
+        self.broken
+    }
+
     /// Takes a step and says whether it added anything.
     pub fn take(&mut self, step: Step, level: u32) -> bool {
+        if self.is_late() {
+            return false;
+        }
         // Such as an equality reasoning that got too big for the kernel.
         let Ok(new) = apply_step(&self.facts, &step) else {
             self.broken = true;
             return false;
         };
+        self.accept(step, new, level)
+    }
+    fn accept(&mut self, step: Step, new: Vec<Term>, level: u32) -> bool {
         self.steps.push(step);
         let before = self.known.len();
         new.into_iter().for_each(|f| self.push(f, level));
@@ -131,7 +154,7 @@ impl State {
     pub fn settle(&mut self, depth: u32) -> bool {
         loop {
             while self.simplify() && !self.broken {}
-            if self.broken {
+            if self.is_late() {
                 return false;
             }
             if self.is_closed() {
@@ -218,14 +241,20 @@ impl State {
         let (mut seen, mut terms) = (HashSet::new(), vec![]);
         self.live.iter().for_each(|i| closed_parts(self.facts[*i], &mut seen, &mut terms));
         let mut axioms = vec![];
+        let by_height = terms.iter().any(|t| t.node().op == Op::Height);
         for &t in &terms {
             let n = t.node();
+            // Equations may replace what is inside of a value later.
+            if by_height && matches!(n.op, Op::Field(..) | Op::Get) && matches!(n.sort, Sort::Data(_) | Sort::Seq(_)) {
+                axioms.push(Axiom::Height(t));
+            }
             match &n.op {
                 Op::Ite => axioms.push(Axiom::Ite(t)),
                 Op::Div | Op::Mod => axioms.push(Axiom::Division(n.args[0], n.args[1])),
                 Op::BitAnd | Op::BitOr | Op::BitXor => axioms.push(Axiom::Bits(t)),
                 Op::Len => axioms.push(Axiom::Length(n.args[0])),
                 Op::Get => axioms.push(Axiom::Element(t)),
+                Op::Height => axioms.push(Axiom::Height(n.args[0])),
                 Op::Is(_) | Op::Field(..) => axioms.push(Axiom::Variants(n.args[0])),
                 Op::Take | Op::Drop => {
                     axioms.extend([Axiom::Part(t), Axiom::Length(t)]);
@@ -325,38 +354,31 @@ impl State {
             self.take(Step::Equal(used, vec![pair]), 0);
             return true;
         }
-        let mut changed = false;
-        for (i, &f) in self.live.clone().iter().zip(&facts) {
+        // What takes the place of a fact.
+        let mut better = vec![];
+        for (&i, &f) in self.live.clone().iter().zip(&facts) {
+            if self.is_late() {
+                return false;
+            }
             let n = f.node();
             // An alternative that holds, maybe because all others do not, says it all.
             let certain = n.args.iter().find(|d| n.op == Op::Or && closure.find(**d) == boolean(true));
             if let Some(&d) = certain {
-                self.inherit_level(f, d);
-                if self.equal(&used, vec![(d, boolean(true))]) {
-                    self.live.retain(|p| p != i);
-                    changed = true;
-                }
+                better.push((i, f, (d, boolean(true))));
                 continue;
             }
             // The simplest form of the parts, as the fact itself equals `true`.
             let g = if matches!(n.op, Op::Forall(..)) { f } else { rebuild(f, &mut |x| closure.find(x)) };
-            let better = match n.op {
-                Op::Or => g != f && (g.node().op != Op::Or || g.node().args.len() < n.args.len()),
-                _ => g == boolean(false),
-            };
-            if better {
+            if g == boolean(false) {
                 self.inherit_level(f, g);
-                if !self.equal(&used, vec![(f, g)]) {
-                    continue;
-                }
-                if g == boolean(false) {
+                if self.equal(&used, vec![(f, g)]) {
                     return true;
                 }
-                self.live.retain(|p| p != i);
-                changed = true;
+            } else if n.op == Op::Or && g != f && (g.node().op != Op::Or || g.node().args.len() < n.args.len()) {
+                better.push((i, f, (f, g)));
             }
         }
-        if changed {
+        if self.replace(&used, &better) {
             return true;
         }
         let mut pairs = vec![];
@@ -380,14 +402,31 @@ impl State {
         !pairs.is_empty() && self.equal(&used, pairs)
     }
 
+    /// Puts simpler facts in the place of others. One step for all of them is much faster,
+    /// but might be too big for the kernel.
+    fn replace(&mut self, used: &[usize], better: &[(usize, Term, (Term, Term))]) -> bool {
+        if better.is_empty() {
+            return false;
+        }
+        for (_, f, (a, b)) in better {
+            self.inherit_level(*f, if *b == boolean(true) { *a } else { *b });
+        }
+        if self.equal(used, better.iter().map(|b| b.2).collect()) {
+            self.live.retain(|p| better.iter().all(|b| b.0 != *p));
+            return true;
+        }
+        better.len() > 1 && !self.broken && better.iter().filter(|b| self.replace(used, std::slice::from_ref(b))).count() > 0
+    }
+
     /// Whether the kernel could follow. If not, the reasoning was too big for it, and the
     /// search goes on without.
     fn equal(&mut self, used: &[usize], pairs: Vec<(Term, Term)>) -> bool {
-        let step = Step::Equal(used.to_vec(), pairs);
-        if apply_step(&self.facts, &step).is_err() {
+        if self.is_late() {
             return false;
         }
-        self.take(step, 0);
+        let step = Step::Equal(used.to_vec(), pairs);
+        let Ok(new) = apply_step(&self.facts, &step) else { return false };
+        self.accept(step, new, 0);
         true
     }
 

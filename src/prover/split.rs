@@ -27,6 +27,9 @@ impl State {
             let (mut open, mut refuted) = (vec![], None);
             let mut settled = false;
             for &d in &n.args {
+                if self.is_late() {
+                    return Next::Changed;
+                }
                 match self.refute_now(d) {
                     Some(proof) => refuted = Some((d, proof)),
                     None if self.is_implied(d) => settled = true,
