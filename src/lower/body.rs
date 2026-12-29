@@ -13,9 +13,11 @@ pub(super) struct Cx<'a> {
     /// Control cannot reach the current block.
     pub dead: bool,
     /// The names of each open block, and the locals that go away at its end.
-    scopes: Vec<(Vec<(String, Named)>, Vec<Local>)>,
+    scopes: Vec<Open>,
     loops: Vec<LoopCx>,
 }
+
+type Open = (Vec<(String, Named)>, Vec<Local>);
 
 struct LoopCx {
     again: usize,

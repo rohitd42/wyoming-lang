@@ -13,6 +13,8 @@ enum Arg<'a> {
     Expr(&'a Expr),
 }
 
+type Found = (Rc<Impl>, Rc<Function>, Subst);
+
 impl Cx<'_> {
     pub fn call(&mut self, f: &Expr, args: &[Expr], want: Option<&Ty>) -> Res<Value> {
         let line = self.line;
@@ -112,7 +114,7 @@ impl Cx<'_> {
         self.call_method(&i, &f, found, ty, args, want)
     }
 
-    fn find_method(&mut self, own: &Ty, name: &str) -> Res<Option<(Rc<Impl>, Rc<Function>, Subst)>> {
+    fn find_method(&mut self, own: &Ty, name: &str) -> Res<Option<Found>> {
         let mut hits = vec![];
         for i in self.l.impls.clone() {
             let Some(f) = i.functions.iter().find(|f| f.name == name) else { continue };

@@ -156,7 +156,7 @@ impl Lowerer {
             if !f.contract.requires.is_empty() {
                 return err(f.line, "an implementation may not require more than its trait");
             }
-            if w.promises.never_panics > f.promises.never_panics || w.promises.total > f.promises.total || f.promises.io > w.promises.io {
+            if w.promises.never_panics & !f.promises.never_panics || w.promises.total & !f.promises.total || f.promises.io & !w.promises.io {
                 return err(f.line, format!("the trait promises more about '{}'", w.name));
             }
         }
