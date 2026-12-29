@@ -124,3 +124,13 @@ pub fn builds_in_place(p: &Program, f: &Function, place: &Place, parts: &[Operan
     };
     place.proj.is_empty() && parts.iter().all(apart)
 }
+
+/// How a small copy or fill is done: where each load or store is, and its size.
+pub fn chunks(size: u64) -> impl Iterator<Item = (u64, u64)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let chunk = [8, 4, 2, 1].into_iter().find(|c| at + c <= size)?;
+        at += chunk;
+        Some((at - chunk, chunk))
+    })
+}

@@ -40,6 +40,11 @@ impl Pieces {
         Pieces { homes, cuts, live }
     }
 
+    /// The locals that a block needs from before.
+    pub fn needed(&self, block: usize) -> &BTreeSet<Local> {
+        &self.live[block]
+    }
+
     /// Whether memory for this local belongs to the frame of the function.
     pub fn is_own(&self, f: &Function, l: Local) -> bool {
         let given = f.param_locals().contains(&l) && is_bulky(&f.locals[l].ty);
