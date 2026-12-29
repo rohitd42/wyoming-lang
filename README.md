@@ -119,7 +119,10 @@ with exit code 71. The proofs rule out neither.
 
 Programs that use these are refused, never accepted with a weaker meaning:
 
-- `unsafe`, threads, `async` and modules
+- threads and modules
+- raw pointers: `unsafe` leaves out tests, but does not go around the ownership rules
+- anything that happens at the same time in `async` code: `.await` runs the other function
+  until it is done
 - references on the heap, and types like `Rc` that share what they hold
 - mutable references inside structs or enums, references to references, and names for
   lifetimes: what a function returns borrows all that its arguments borrow

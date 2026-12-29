@@ -154,7 +154,7 @@ fn what_cannot_be_an_executable() {
     assert!(refused("nothing", "fn f() {}", &[]).contains("needs a function 'main'"));
     assert!(refused("needy", "fn main() requires { 1 == 2 } ensures { 1 == 2 } {}", &[]).contains("requires nothing"));
     assert!(refused("large", "fn main() { let a = [0u8; 1000000]; }", &[]).contains("at most"));
-    assert!(refused("async", "async fn main() {}", &["--unproved"]).contains("not supported"));
+    assert!(refused("async", "async fn main() {}", &["--unproved"]).contains("'main' cannot be async"));
 }
 
 #[test]

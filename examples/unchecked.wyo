@@ -1,0 +1,22 @@
+#![dialect(Rust)]
+// This is Rust as well, except for the contract. Without `unsafe`, Rust would test each
+// index while the program runs, or have to find out by itself that it need not.
+
+/// Whether two slices are equal, in a time that does not depend on where they differ.
+#[total]
+fn same_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { len(a) != len(b) ==> !result }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut differ = 0u8;
+    for i in 0..a.len()
+        invariant { len(a) == len(b) }
+    {
+        differ = differ | unsafe { *a.get_unchecked(i) ^ *b.get_unchecked(i) };
+    }
+    differ == 0
+}
+
+fn main() {}

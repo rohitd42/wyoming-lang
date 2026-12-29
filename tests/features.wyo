@@ -305,6 +305,33 @@ fn floats() {
     show((0.1 as f32).to_bits() as i64);
 }
 
+unsafe fn last(s: &[u32]) -> u32 requires { len(s) > 0 } { *s.get_unchecked(s.len() - 1) }
+fn mixed(s: &mut [u32]) -> u32 {
+    let mut n = 1u32;
+    for i in 1..s.len() {
+        if i < s.len() {
+            unsafe {
+                *s.get_unchecked_mut(i) = *s.get_unchecked(i) ^ *s.get_unchecked(i - 1);
+                n = (n & 1023).unchecked_mul(31).unchecked_add(s[i] & 7);
+            }
+        }
+    }
+    n
+}
+async fn twice(n: u64) -> u64 { n.wrapping_mul(2) }
+async fn waits(n: u64) -> u64 {
+    let mut sum = 0u64;
+    for i in 0..n { sum = sum.wrapping_add(twice(i).await); }
+    twice(sum).await
+}
+#[io]
+fn marked() {
+    let mut a = [5u32, 9, 1000, 77];
+    show(mixed(&mut a) as i64);
+    show(unsafe { last(&a) } as i64);
+    show(block_on(waits(10)) as i64);
+}
+
 #[io]
 fn main() {
     lists();
@@ -315,6 +342,7 @@ fn main() {
     views();
     heap();
     floats();
+    marked();
     let a = [0i16, 1];
     // Out of bounds, so nothing after this runs.
     if a[a.len()] > 0 { print!("never\n"); }

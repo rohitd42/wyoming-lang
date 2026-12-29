@@ -1,0 +1,4 @@
+// refused: does not overflow
+#![dialect(Rust)]
+fn f(a: u32) -> u32 { unsafe { a.unchecked_add(1) } }
+fn main() { f(1); }

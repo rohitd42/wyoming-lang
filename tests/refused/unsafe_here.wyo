@@ -1,0 +1,4 @@
+// refused: that control does not get here
+#![dialect(Rust)]
+fn f(a: u32) -> u32 { if a < 5 { a } else { unsafe { unreachable_unchecked() } } }
+fn main() { f(1); }

@@ -41,3 +41,8 @@ fn halfway_differs_where_the_contract_forbids_it() {
     let input: Vec<u64> = c.inputs.iter().map(|(_, v)| v.split(' ').next().unwrap().parse().unwrap()).collect();
     assert!(input[0] > input[1], "{c:?}");
 }
+/// Rust compiles this to code that compares many bytes at once.
+#[test]
+fn unsafe_code_is_the_same_in_rust() {
+    assert_eq!(compare("unchecked", "same_bytes"), Verdict::Proved);
+}

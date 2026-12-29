@@ -1,0 +1,4 @@
+// refused: that this index is in bounds
+#![dialect(Rust)]
+fn f(s: &[u8], i: usize) -> u8 { if i <= s.len() { unsafe { *s.get_unchecked(i) } } else { 0 } }
+fn main() { f(&[1u8, 2], 2); }

@@ -94,6 +94,64 @@ fn length(r: Range) -> u32
 }
 ```
 
+## Unsafe code
+
+In files that start with `#![dialect(Rust)]`, sums are tested for overflow and indices for
+their range while the program runs, as in Rust. `unsafe { }` allows operations without such a
+test. Each one leaves something to prove, so unlike in Rust, a mistake is an error:
+
+| Written | Proven |
+|---|---|
+| `*s.get_unchecked(i)`, `*s.get_unchecked_mut(i) = x` | `i < len(s)` |
+| `a.unchecked_add(b)`, and `sub` and `mul` | the result fits |
+| `unreachable_unchecked()` | control never gets here |
+| a call of an `unsafe fn` | what it `requires`, as for every function |
+
+```rust
+unsafe fn last(s: &[u32]) -> u32
+    requires { len(s) > 0 }
+    ensures { result == s[len(s) - 1] }
+{
+    *s.get_unchecked(s.len() - 1)
+}
+
+fn last_or(s: &[u32], other: u32) -> u32 {
+    if s.len() > 0 { unsafe { last(s) } } else { other }
+}
+```
+
+Without the first line, nothing is tested anyway and all of this has to be proven for the
+usual `s[i]` and `a + b`. There are no raw pointers.
+
+## Async functions
+
+`f(x).await` runs an `async fn` until it is done, and `block_on(f(x))` does so in other
+functions. There is no scheduler, and nothing else runs meanwhile, so this is a call, for
+contracts as well. A call that nothing waits for is an error.
+
+```rust
+#[total]
+async fn half(n: u32) -> u32
+    ensures { result == n / 2 }
+{
+    n / 2
+}
+
+#[total]
+async fn quarter(n: u32) -> u32
+    ensures { result == n / 4 }
+{
+    let a = half(n).await;
+    half(a).await
+}
+
+#[total]
+fn main() {
+    let n = block_on(quarter(100));
+    proof { assert { n == 25 } }
+}
+```
+
 ## Input and output
 
 `print!(bytes)` writes bytes. `read!(room)` waits for input, puts it at the start of a
