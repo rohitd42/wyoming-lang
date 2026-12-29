@@ -2,7 +2,7 @@
 //! so the other parts are tested against it.
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use crate::mir::{End, Function, IntTy, Local, Operand, Place, Program, Proj, RESULT, Rvalue, Stmt, Ty};
 use crate::syntax::{BinOp, UnOp};

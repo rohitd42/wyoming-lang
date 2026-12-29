@@ -127,7 +127,7 @@ fn examples_keep_their_contracts() {
 }
 
 /// An expression of the type with this name, over variables of the same type.
-fn expression(r: &mut Random, depth: u32, vars: &[&str]) -> String {
+pub fn expression(r: &mut Random, depth: u32, vars: &[&str]) -> String {
     if depth == 0 || r.below(5) == 0 {
         return if r.below(3) == 0 { r.below(9).to_string() } else { vars[r.below(vars.len())].to_string() };
     }
