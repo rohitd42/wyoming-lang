@@ -1,6 +1,6 @@
 //! MIR as LLVM IR. The machine code is checked against this translation, so it is
-//! trusted, and as direct as possible: each statement on its own, and no `undef`, no
-//! `nsw` and no `inbounds`. Where MIR faults, this does something arbitrary instead.
+//! trusted, and as direct as possible: each statement on its own, and no `undef` and no
+//! `nsw`. Where MIR faults, this does something arbitrary instead.
 
 #[cfg(test)]
 mod tests;
@@ -261,7 +261,13 @@ impl Translator<'_> {
     }
 
     fn offset(&mut self, address: Value, by: Value) -> Value {
-        if by == number(0) { address } else { code!(self.w, "getelementptr i8, ptr ", address, ", i64 ", by) }
+        if by == number(0) {
+            return address;
+        }
+        // Checked programs stay in bounds. Other compilers say so too, and some proofs
+        // that two languages agree need it. The machine code is right without it.
+        let promise = if self.names == Names::Source { "inbounds nuw " } else { "" };
+        code!(self.w, format!("getelementptr {promise}i8, ptr "), address, ", i64 ", by)
     }
 
     /// The address of a place that is in memory.

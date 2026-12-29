@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "A small systems language whose contracts are proven, down to the bytes of the executable"
 repository = "https://github.com/rohitd42/wyoming-lang"
+autoexamples = false
 
 [lib]
 name = "wyoming"
