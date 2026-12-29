@@ -13,6 +13,8 @@ name = "wyo"
 path = "src/main.rs"
 
 [dependencies]
+# The last step: proves that the machine code does what the program says.
+proof-compiler = { git = "https://github.com/rohitd42/proof-compiler", rev = "56084a0" }
 
 # Proof search is slow without this, also in tests.
 [profile.dev]
