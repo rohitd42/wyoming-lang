@@ -82,10 +82,6 @@ const CONDS: [(Cond, u8, &str); 12] = [
     (Cond::Greater, 15, "g"),
 ];
 impl Cond {
-    pub fn not(self) -> Cond {
-        let code = self.code() ^ 1;
-        CONDS.iter().find(|c| c.1 == code).unwrap().0
-    }
     fn code(self) -> u8 {
         CONDS.iter().find(|c| c.0 == self).unwrap().1
     }

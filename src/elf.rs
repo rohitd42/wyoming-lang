@@ -116,6 +116,10 @@ pub fn executable(codes: &[Code], main: usize) -> Executable {
         for b in &c.constants {
             own.push((data + bytes.len() as u64, b.len() as u64));
             bytes.extend_from_slice(b);
+            if b.is_empty() {
+                // So that no two constants start at the same address.
+                bytes.push(0);
+            }
         }
         constants.push(own);
     }

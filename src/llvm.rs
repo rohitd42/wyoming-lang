@@ -20,15 +20,23 @@ pub enum Names {
     Source,
     /// With a number, so that no name means anything to LLVM or to the verifier.
     Numbered,
+    /// Like `Numbered`, but the definition has another name than calls to it. So each
+    /// function is looked at by itself, also when it calls itself.
+    Alone,
 }
 impl Names {
     pub fn of(self, p: &Program, id: usize) -> String {
         match self {
             Names::Source => symbol(p, id),
-            Names::Numbered => format!("f{id}.{}", symbol(p, id)),
+            _ => format!("f{id}.{}", symbol(p, id)),
         }
     }
+    fn definition(self, p: &Program, id: usize) -> String {
+        if self == Names::Alone { ALONE.into() } else { self.of(p, id) }
+    }
 }
+/// The name of a function that is looked at by itself.
+pub const ALONE: &str = "this";
 
 /// What stays in registers between two functions, one entry for each word.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,7 +113,7 @@ pub fn declarations(p: &Program, names: Names, which: impl Iterator<Item = usize
 pub fn header(p: &Program, id: usize, names: Names) -> String {
     let (takes, gives) = signature(&p.functions[id]);
     let takes: Vec<String> = takes.iter().enumerate().map(|(i, w)| format!("{} %a{i}", w.llvm())).collect();
-    format!("{} @{}({})", result_type(&gives), names.of(p, id), takes.join(", "))
+    format!("{} @{}({})", result_type(&gives), names.definition(p, id), takes.join(", "))
 }
 
 /// A constant with these bytes.
