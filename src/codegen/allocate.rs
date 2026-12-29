@@ -156,6 +156,10 @@ pub fn allocate(p: &Program, f: &Function, pieces: &Pieces, skip: &BTreeSet<Loca
                 // Apart from the runtime, some use their arguments again after its call.
                 let around = if *act == Act::Read { vec![] } else { ws.all(&reads) };
                 w.avoid(&around, &SHORT);
+                if *act == Act::Take {
+                    // This has its value before the memory is given back.
+                    w.avoid(&ws.of(*to), &SHORT);
+                }
                 for d in ws.of(*to) {
                     across.iter().chain(&around).chain(&ws.of(*to)).for_each(|x| w.conflict(d, *x));
                 }
