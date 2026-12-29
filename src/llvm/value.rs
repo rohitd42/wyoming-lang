@@ -276,6 +276,12 @@ impl Translator<'_> {
         let mut given = vec![];
         if is_bulky(&result) {
             let Got::At(to) = self.local(to) else { unreachable!() };
+            // The proof about this function does not know that the callee fills all of it.
+            // So that no byte is ever undefined, it holds something before.
+            let size = self.p.layout(&result).0;
+            if size > 0 {
+                fill(&mut self.w, &to, &number(0), &number(size));
+            }
             given.push(to);
         }
         for a in args {

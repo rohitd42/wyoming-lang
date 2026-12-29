@@ -114,7 +114,7 @@ impl Generator<'_> {
         }
         (Source::Region(self.region(size)), false)
     }
-    fn fill(&mut self, to: Source, size: u64) {
+    pub(super) fn fill(&mut self, to: Source, size: u64) {
         self.bring(RDI, to);
         self.put(Inst::Set(RCX, size));
         self.put(Inst::FillBytes);

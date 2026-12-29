@@ -376,7 +376,12 @@ impl Generator<'_> {
         let result = self.p.functions[id].locals[RESULT].ty.clone();
         let mut from = vec![];
         if is_bulky(&result) {
-            from.push(self.source_of(to));
+            let (to, size) = (self.source_of(to), self.p.layout(&result).0);
+            if size > 0 {
+                self.put(Inst::Set(RAX, 0));
+                self.fill(to, size);
+            }
+            from.push(to);
         }
         // What has to be worked out waits in slots until all of it is there.
         for a in args {

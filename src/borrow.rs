@@ -144,6 +144,10 @@ fn block_step(p: &Program, f: &Function, b: &Block, start: &State, live: &[BTree
     match &b.end.1 {
         End::If(o, ..) | End::Switch(o, ..) | End::Print(o, _) => at.operand(o)?,
         End::Call { args, to, .. } => {
+            // Its memory is cleared before the call, so nothing may still need it.
+            if at.s.maybe.contains(to) {
+                return at.fail("internal error: the result of a call goes to a local that is in use");
+            }
             let loans = args.iter().filter_map(operand_local).flat_map(|l| at.loans_of(l)).collect();
             args.iter().try_for_each(|a| at.operand(a))?;
             at.store(*to, loans)?;

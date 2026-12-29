@@ -64,6 +64,20 @@ fn values_are_used_once_unless_they_are_copy() {
 }
 
 #[test]
+fn results_go_to_empty_locals() {
+    let mut m = lower(&parse("struct P { x: u8 } impl Copy for P {} fn g(p: &P) -> P { *p } fn f(p: P) -> P { g(&p) }").unwrap()).unwrap();
+    let id = m.program.functions.iter().position(|f| f.name == "f").unwrap();
+    let mut f = m.program.functions.remove(id);
+    assert!(check(&m.program, &f, &solve(&m.program, &f).unwrap()).is_ok());
+    for b in &mut f.blocks {
+        if let End::Call { to, .. } = &mut b.end.1 {
+            *to = 1;
+        }
+    }
+    assert!(solve(&m.program, &f).and_then(|c| check(&m.program, &f, &c)).unwrap_err().text.contains("in use"));
+}
+
+#[test]
 fn a_wrong_certificate_is_refused() {
     let m = lower(&parse("fn f(c: bool) { let mut x = 1u8; let mut r = &x; while c { r = &x; } let y = *r; }").unwrap()).unwrap();
     let f = &m.program.functions[0];
