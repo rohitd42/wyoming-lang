@@ -38,6 +38,10 @@ fn search() {
     example("search", "found\n");
 }
 #[test]
+fn words() {
+    example("words", "a\nsmall\nlanguage\nfor\nthe\nhigh\nplains\n");
+}
+#[test]
 fn sort() {
     example("sort", "11234569\n");
 }

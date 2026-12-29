@@ -36,12 +36,15 @@ impl Lifter<'_> {
     fn number_in(&mut self, c: Cell) -> Lift<Value> {
         match self.read(c)? {
             (Kind::Number, v) => Ok(v),
+            // The machine does not tell them apart, and memory does not either.
+            (Kind::Pointer, v) => Ok(code!(self.w, "ptrtoint ptr ", v, " to i64")),
             _ => Err(format!("{c:?} is not a number")),
         }
     }
     fn pointer_in(&mut self, c: Cell) -> Lift<Value> {
         match self.read(c)? {
             (Kind::Pointer, v) => Ok(v),
+            (Kind::Number, v) => Ok(code!(self.w, "inttoptr i64 ", v, " to ptr")),
             _ => Err(format!("{c:?} is not a pointer")),
         }
     }

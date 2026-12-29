@@ -93,7 +93,6 @@ fn memory_is_inside_of_the_frame() {
     refuses_body(&[store(RBP, -12, 8)], "outside of the frame");
     refuses_body(&[store(RBP, -8, 4)], "part of a slot");
     refuses_body(&[store(RSP, 0, 8)], "below the frame");
-    refuses_body(&[store(RDI, 0, 8)], "not a pointer");
     refuses_body(&[Inst::Address(RAX, SLOT)], "a pointer to a slot");
 }
 

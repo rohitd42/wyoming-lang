@@ -13,6 +13,17 @@ fn every_feature_is_validated() {
     assert!(doubts.is_empty(), "{doubts:#?}");
 }
 
+/// The solver has to refuse this as well, not just the direct comparison.
+#[test]
+fn a_number_is_no_way_into_memory() {
+    let define = |body: &str| format!("define void @this(i64 %a0) {{\nb0:\n{body}  ret void\n}}\n");
+    let texts = [define(""), define("  %t1 = inttoptr i64 %a0 to ptr\n  store i64 1, ptr %t1, align 1\n")];
+    assert!(!same(&texts[0], &texts[1]));
+    assert!(judge(&texts, &[], Duration::from_secs(5)).is_err());
+    let texts = [define(""), define("  %t1 = inttoptr i64 %a0 to ptr\n  %t2 = load i64, ptr %t1, align 1\n")];
+    assert!(judge(&texts, &[], Duration::from_secs(5)).is_err());
+}
+
 /// Changes one instruction, in a way that could be a mistake in the compiler.
 fn mistake(r: &mut Random, items: &mut [Item]) -> Option<String> {
     let k = r.below(items.len());

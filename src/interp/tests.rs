@@ -24,7 +24,35 @@ fn some(r: &mut Random, p: &Program, ty: &Ty) -> Value {
         }
         Ty::Array(t, n) => Value::Seq((0..*n).map(|_| some(r, p, t)).collect()),
         Ty::Slice(t) => Value::Seq((0..r.below(6)).map(|_| some(r, p, t)).collect()),
-        Ty::Ref(..) => unreachable!(),
+        Ty::Ref(_, t) => some(r, p, t),
+    }
+}
+
+/// Puts what references lead to into memory. Up to here they are what they lead to.
+fn placed(m: &mut Machine, p: &Program, ty: &Ty, v: Value) -> Value {
+    match (ty, v) {
+        (Ty::Ref(_, t), v) => {
+            let v = placed(m, p, t, v);
+            m.lend(v)
+        }
+        (Ty::Adt(id), Value::Adt(v, fields)) => {
+            let types = &p.adts[*id as usize].variants[v as usize].1;
+            Value::Adt(v, fields.into_iter().zip(types).map(|(f, (_, t))| placed(m, p, t, f)).collect())
+        }
+        (Ty::Array(t, _) | Ty::Slice(t), Value::Seq(vs)) => Value::Seq(vs.into_iter().map(|v| placed(m, p, t, v)).collect()),
+        (_, v) => v,
+    }
+}
+/// The other direction.
+fn followed(m: &mut Machine, v: &Value) -> Value {
+    match v {
+        Value::Ref(_) => {
+            let v = m.load(v).unwrap();
+            followed(m, &v)
+        }
+        Value::Adt(v, fields) => Value::Adt(*v, fields.iter().map(|f| followed(m, f)).collect()),
+        Value::Seq(vs) => Value::Seq(vs.iter().map(|v| followed(m, v)).collect()),
+        v => v.clone(),
     }
 }
 
@@ -45,7 +73,7 @@ fn try_contract(p: &Program, specs: &Specs, id: usize, r: &mut Random, runs: usi
     let f = &p.functions[id];
     let mut returned = 0;
     for _ in 0..runs {
-        let before: Vec<Value> = f.param_locals().map(|l| some(r, p, f.locals[l].ty.target())).collect();
+        let before: Vec<Value> = f.param_locals().map(|l| some(r, p, &f.locals[l].ty)).collect();
         let mut values = Values::new();
         let mut name = |n: String, ty: &Ty, v: &Value| {
             let t = logic::var(&n, specs.sort(ty));
@@ -66,7 +94,7 @@ fn try_contract(p: &Program, specs: &Specs, id: usize, r: &mut Random, runs: usi
             continue;
         }
         let mut m = Machine::new(p, 10_000);
-        let args: Vec<Value> = f.param_locals().zip(&before).map(|(l, v)| if f.locals[l].ty.is_ref() { m.lend(v.clone()) } else { v.clone() }).collect();
+        let args: Vec<Value> = f.param_locals().zip(&before).map(|(l, v)| placed(&mut m, p, &f.locals[l].ty, v.clone())).collect();
         let shown = format!("{}({before:?})", f.name);
         let result = match m.call(id, args.clone()) {
             Ok(v) => v,
@@ -81,8 +109,8 @@ fn try_contract(p: &Program, specs: &Specs, id: usize, r: &mut Random, runs: usi
             }
         };
         returned += 1;
-        let after: Vec<Value> = args.iter().map(|a| if let Value::Ref(_) = a { m.load(a).unwrap() } else { a.clone() }).collect();
-        let result = if let Value::Ref(_) = result { m.load(&result).unwrap() } else { result };
+        let after: Vec<Value> = args.iter().map(|a| followed(&mut m, a)).collect();
+        let result = followed(&mut m, &result);
         let mut values = values.clone();
         let mut name = |n: String, ty: &Ty, v: &Value| {
             let t = logic::var(&n, specs.sort(ty));

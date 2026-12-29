@@ -186,6 +186,12 @@ impl<'a> Path<'a> {
                 let v = t.test(test, sides.0, sides.1);
                 if not { t.not(v) } else { v }
             }
+            // Addresses are numbers here, as they are for the machine.
+            "inttoptr" | "ptrtoint" => {
+                let (value, to) = rest.split_once(" to ")?;
+                let (ty, v) = value.split_once(' ')?;
+                self.value(t, ty, v).filter(|_| bits(ty) == Some(64) && bits(to) == Some(64))?
+            }
             "zext" | "sext" | "trunc" => {
                 let (value, to) = rest.split_once(" to ")?;
                 let (ty, v) = value.split_once(' ')?;

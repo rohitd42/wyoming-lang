@@ -435,7 +435,7 @@ impl Translator<'_> {
                     let Got::Word(i) = self.local(*i) else { unreachable!("an index is in a register") };
                     self.scaled(i, &ty)
                 }
-                Proj::Deref => unreachable!("references are not inside of anything"),
+                Proj::Deref => unreachable!("this is only the first step"),
             };
             at = At { address: self.offset(at.address, by), length: None, ty };
         }
@@ -455,6 +455,14 @@ impl Translator<'_> {
                 let byte = code!(self.w, "load i8, ptr ", address, ", align 1");
                 Got::Word(code!(self.w, "trunc i8 ", byte, " to i1"))
             }
+            Ty::Ref(..) => {
+                let to = code!(self.w, "load ptr, ptr ", &address, ", align 1");
+                if words(ty).len() == 1 {
+                    return Got::Word(to);
+                }
+                let length = self.offset(address, number(8));
+                Got::Pair(to, code!(self.w, "load i64, ptr ", length, ", align 1"))
+            }
             _ => Got::At(address),
         }
     }
@@ -472,7 +480,12 @@ impl Translator<'_> {
                     copy(&mut self.w, address, &from, &number(size));
                 }
             }
-            _ => unreachable!("references are not in memory"),
+            (_, Got::Word(to)) => effect!(self.w, "store ptr ", to, ", ptr ", address, ", align 1"),
+            (_, Got::Pair(to, n)) => {
+                effect!(self.w, "store ptr ", to, ", ptr ", address, ", align 1");
+                let length = self.offset(address.clone(), number(8));
+                effect!(self.w, "store i64 ", n, ", ptr ", length, ", align 1");
+            }
         }
     }
 
@@ -488,7 +501,6 @@ impl Translator<'_> {
     fn read(&mut self, place: &Place) -> Got {
         match self.local(place.local) {
             Got::At(_) => {}
-            // Copying a reference out of another is refused earlier, so `*r` is a value.
             got if place.proj.is_empty() => return got,
             _ => {}
         }

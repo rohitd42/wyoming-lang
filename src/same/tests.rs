@@ -48,6 +48,18 @@ fn memory_changes() {
     no("%t1 = udiv i64 1, %a1; ret i64 %t1", "%t2 = sdiv i64 1, %a1; %t1 = udiv i64 1, %a1; ret i64 %t1");
 }
 
+/// Addresses in memory are just numbers to the machine.
+#[test]
+fn addresses_may_come_out_of_memory() {
+    let meant = "%t1 = load ptr, ptr %a0, align 1; %t2 = load i64, ptr %t1, align 1; store ptr %a10, ptr %a0, align 1; ret i64 %t2";
+    let found = "%t1 = load i64, ptr %a0, align 1; %t2 = inttoptr i64 %t1 to ptr; %t3 = load i64, ptr %t2, align 1; %t4 = ptrtoint ptr %a10 to i64; store i64 %t4, ptr %a0, align 1; ret i64 %t3";
+    yes(meant, found);
+    no(meant, &found.replace("ptr %a10 to", "ptr %a0 to"));
+    no("ret i64 %a1", "%t1 = inttoptr i64 %a1 to ptr; store i64 1, ptr %t1; ret i64 %a1");
+    // No way around the rule about loads.
+    assert!(!same(&text("ret i64 %a1"), &text("%t1 = inttoptr i64 %a1 to ptr; %t2 = load i64, ptr %t1; ret i64 %a1")));
+}
+
 #[test]
 fn own_memory_is_told_apart() {
     let two = "%m0 = alloca [8 x i8]; %m1 = alloca [8 x i8]; ";

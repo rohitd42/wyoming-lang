@@ -137,6 +137,40 @@ fn rest() {
     show((bits[8] as i64) + (zeros[99] as i64));
 }
 
+struct View { of: &[u8], point: &Point, at: usize }
+impl Copy for View {}
+enum Part { Whole(&[u8]), One(&Point), No }
+impl Copy for Part {}
+
+fn part(v: &View, which: u8) -> Part {
+    match which { 0 => Part::Whole(v.of), 1 => Part::One(v.point), 2 => Part::Whole(&v.of[v.at..]), _ => Part::No }
+}
+fn weight(p: Part) -> i64 {
+    match p { Part::Whole(s) => s.len() as i64, Part::One(p) => p.y, Part::No => -1 }
+}
+fn point_of(v: View) -> &Point { v.point }
+fn hold<T: Copy>(x: T, y: T, second: bool) -> T { let both = [x, y]; both[if second { 1 } else { 0 }] }
+
+#[io]
+fn views() {
+    let p = Point { x: 3, tag: 4, y: -50, on: true };
+    let q = Point { x: 5, tag: 6, y: 70, on: false };
+    let text = "abcdefg";
+    let v = View { of: text, point: &p, at: 2 };
+    let mut all = [v, View { of: &text[3..], point: &q, at: 1 }];
+    let mut total = 0i64;
+    for i in 0..2 { for k in 0..4u8 { total = total * 10 + weight(part(&all[i], k)); } }
+    show(total);
+    all[0].of = all[1].of;
+    all[1].point = &p;
+    show((all[0].of[0] as i64) * 1000 + point_of(all[1]).y);
+    let again = |i: usize| (v.of[i] as i64) + all[1].point.y;
+    show(again(v.at));
+    let texts = [v.of, "xy"];
+    show((texts[1][1] as i64) + (hold(v.of, texts[1], true).len() as i64));
+    show(hold(&p, &q, false).y);
+}
+
 #[io]
 fn main() {
     lists();
@@ -144,6 +178,7 @@ fn main() {
     points();
     shapes();
     rest();
+    views();
     let a = [0i16, 1];
     // Out of bounds, so nothing after this runs.
     if a[a.len()] > 0 { print!("never\n"); }

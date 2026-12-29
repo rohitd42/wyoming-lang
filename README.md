@@ -102,7 +102,9 @@ The proofs are only as good as these parts, which are tested but not proven them
 - the translation from source to MIR, as far as you want to reason about the source
 - the translation from MIR to LLVM IR, and from machine code to LLVM IR (`src/llvm`,
   `src/lift`, `src/ssa`, `src/x64.rs`)
-- proof-compiler and the Z3 solver
+- how functions are cut into pieces, and the direct comparison of two pieces
+  (`src/pieces.rs`, `src/same`)
+- proof-compiler and the Z3 solver, for what the direct comparison leaves open
 - the few dozen instructions that start and end the program and write output
   (`src/elf.rs`), Linux, and the processor
 
@@ -116,17 +118,18 @@ A program that runs out of stack is killed by Linux. The proofs do not rule that
 Programs that use these are refused, never accepted with a weaker meaning:
 
 - the heap, `unsafe`, threads, `async`, floats and modules
-- references inside structs, enums or other references
+- mutable references inside structs or enums, references to references, and names for
+  lifetimes: what a function returns borrows all that its arguments borrow
 - input, and output other than `print!`
-- closures that capture references, or values that are not `Copy`
+- closures that capture values that are not `Copy`
 - code that runs on drop
 
 The prover handles linear arithmetic well and other arithmetic badly. It often needs a
-lemma or an `assert` on the way. Large functions with many calls can take too long in the
-last step; splitting them helps.
+lemma or an `assert` on the way.
 
-The executables keep every variable in memory, so expect them to be slower than those of
-an optimising compiler.
+The executables keep numbers in registers, and were between 1.1 and 4.5 times as fast as
+those of `rustc -O0` on four small benchmarks. Against `rustc -O2` they were between just as
+fast and 12 times slower: nothing is inlined, and no loop works on several elements at once.
 
 ## Comparing with Rust
 

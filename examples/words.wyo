@@ -1,0 +1,68 @@
+// A reader holds a reference to its text, and hands out parts of that.
+
+struct Reader { text: &[u8], at: usize }
+impl Drop for Reader {}
+
+enum Next { End, Word(&[u8]) }
+impl Copy for Next {}
+
+#[total]
+fn is_letter(b: u8) -> bool
+    ensures { result == (b != 32 && b != 10) }
+{
+    b != 32 && b != 10
+}
+
+/// The end of what is all letters, or all none.
+#[total]
+fn skip(text: &[u8], from: usize, letters: bool) -> usize
+    requires { from <= len(text) }
+    ensures { from <= result, result <= len(text), forall |i: int| from <= i && i < result ==> letters == (text[i] != 32 && text[i] != 10) }
+{
+    let mut i = from;
+    while i < text.len() && is_letter(text[i]) == letters
+        invariant { from <= i, i <= len(text), forall |k: int| from <= k && k < i ==> letters == (text[k] != 32 && text[k] != 10) }
+        decreases { len(text) - i }
+    {
+        i += 1;
+    }
+    i
+}
+
+impl Reader {
+    #[total]
+    fn next(&mut self) -> Next
+        requires { self.old.at <= len(self.old.text) }
+        ensures {
+            self.new.text == self.old.text,
+            self.new.at <= len(self.old.text),
+            result is Word ==> self.old.at < self.new.at,
+        }
+    {
+        let start = skip(self.text, self.at, false);
+        let end = skip(self.text, start, true);
+        self.at = end;
+        if start == end { Next::End } else { Next::Word(&self.text[start..end]) }
+    }
+}
+
+/// Prints each word on a line of its own.
+#[io]
+#[never_panics]
+fn print_words(text: &[u8]) {
+    let mut reader = Reader { text, at: 0 };
+    loop
+        invariant { reader.text == text, reader.at <= len(text) }
+        decreases { len(text) - reader.at }
+    {
+        match reader.next() {
+            Next::End => { return; }
+            Next::Word(word) => { print!(word); print!("\n"); }
+        }
+    }
+}
+
+#[io]
+fn main() {
+    print_words("  a small language\nfor the high plains ");
+}

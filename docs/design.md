@@ -70,15 +70,23 @@ unless the system stops it: for lack of stack, on a failed write, or by a signal
 
 The code generator is not trusted. After the executable is put together, `lift` reads it
 back as Linux would load it, decodes each function, and says in LLVM IR what it does.
-proof-compiler then proves that this equals `llvm`'s translation of the MIR, for all
-inputs. This is translation validation: the claim is about this executable, not about the
+Then this is proven to equal `llvm`'s translation of the MIR, for all inputs. This is translation validation: the claim is about this executable, not about the
 compiler.
 
+- Functions are cut into pieces where paths meet and after calls (`pieces`). A piece ends by
+  calling the one that comes next, so a loop is a function that calls itself. If every
+  piece does the same on both sides, then so do any number of them in a row.
+- Most pieces are equal by simple rules, such as the order of a sum. `same` goes through
+  both sides at once and compares normal forms. proof-compiler gets what is left.
 - Functions are compared one by one. A call becomes a call to something unknown, which
   does the same on both sides if it gets the same arguments, memory and output so far.
 - `lift` keeps apart the memory that pointers may lead to and the slots of the frame that
   nothing points to. It gets a hint where the former is. Each part becomes an `alloca`, so
   leaving it is undefined, and undefined behaviour on one side only fails the comparison.
+  `same` has a rule for this instead: the machine may only touch memory that the program
+  touches as well.
+- Addresses in memory are numbers. A number may be used as an address, and then the two
+  rules above decide whether that is fine.
 - Conventions, such as that a `u8` fills its register with zeros, are not assumed. The
   translation of the machine code is undefined where one is broken.
 - What `lift` does not know, it refuses: other instructions, jumps out of the function,

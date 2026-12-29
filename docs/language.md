@@ -91,6 +91,27 @@ fn length(r: Range) -> u32
 }
 ```
 
+## References in values
+
+Structs, enums and arrays may hold shared references. Such a value borrows what they lead
+to, and in contracts a reference is what it leads to, as everywhere else.
+
+```rust
+struct Line { text: &[u8], start: usize }
+impl Copy for Line {}
+
+#[total]
+fn first(l: Line) -> u8
+    requires { l.start < len(l.text) }
+    ensures { result == l.text[l.start] }
+{
+    l.text[l.start]
+}
+```
+
+Whoever has a `&mut Line` may change `start`, but not `text`: the owner would not know
+what the value borrows from then on.
+
 ## Helping the prover
 
 `spec fn` defines something to talk about, `lemma` proves something about it, and a

@@ -377,7 +377,7 @@ impl Generator<'_> {
             match step {
                 Proj::Field(v, i) => m.plus = self.further(m.plus, self.p.offset(&ty, *v, *i)),
                 Proj::Index(i) => m = self.element(m, self.spots[*i], &ty, &inner, base, index),
-                Proj::Deref => unreachable!("references are not inside of anything"),
+                Proj::Deref => unreachable!("this is only the first step"),
             }
             (ty, length) = (inner, None);
         }
@@ -495,6 +495,7 @@ impl Generator<'_> {
                 self.put(Inst::Load { to, from, size: 1, signed: false });
                 self.put(Inst::With(Alu::And, to, 1, false));
             }
+            Ty::Ref(..) => self.put(Inst::Load { to, from, size: 8, signed: false }),
             _ => unreachable!("{ty:?} is not a word"),
         }
     }
@@ -523,8 +524,32 @@ impl Generator<'_> {
         }
     }
     fn assign_pair(&mut self, place: &Place, a: Source, n: Source) {
-        if let Spot::Pair(to, count) = self.spots[place.local] {
-            self.all_at_once(vec![(to, a), (count, n)]);
+        if place.proj.is_empty() {
+            if let Spot::Pair(to, count) = self.spots[place.local] {
+                self.all_at_once(vec![(to, a), (count, n)]);
+            }
+            return;
+        }
+        // Finding the place needs the registers that the words may be in.
+        let waiting = [a, n].map(|s| match s {
+            Source::Cell(Cell::Register(r)) if [RAX, RCX, RDX].contains(&r) => {
+                let at = self.space(8);
+                self.save(at, r);
+                Source::Cell(Cell::Slot(at))
+            }
+            s => s,
+        });
+        let to = self.at(place, RDX, RCX).0;
+        self.store_pair(to, waiting);
+    }
+    /// Uses `rax`.
+    fn store_pair(&mut self, to: Mem, words: [Source; 2]) {
+        for (k, s) in words.into_iter().enumerate() {
+            let from = if let Source::Cell(c) = s { self.held(c, RAX) } else { RAX };
+            if from == RAX && !matches!(s, Source::Cell(_)) {
+                self.bring(RAX, s);
+            }
+            self.put(Inst::Store { to: Mem { plus: to.plus + 8 * k as i32, ..to }, from, size: 8 });
         }
     }
 

@@ -50,6 +50,12 @@ impl Generator<'_> {
                 let to = self.at(place, RDI, RCX).0;
                 return self.copy(to, from, self.p.layout(&ty).0);
             }
+            Rvalue::Use(Operand::Copy(from)) if words(&ty).len() == 2 && !from.proj.is_empty() => {
+                let m = self.at(from, RDX, RCX).0;
+                self.put(Inst::Load { to: RAX, from: Mem { plus: m.plus + 8, ..m }, size: 8, signed: false });
+                self.put(Inst::Load { to: RDX, from: m, size: 8, signed: false });
+                return self.assign_pair(place, Source::Cell(Cell::Register(RDX)), Source::Cell(Cell::Register(RAX)));
+            }
             Rvalue::Use(o) if words(&ty).len() == 2 => {
                 let (a, n) = self.pair(o);
                 return self.assign_pair(place, Source::Cell(a), Source::Cell(n));
@@ -220,6 +226,10 @@ impl Generator<'_> {
                 let from = self.bulk(o);
                 let to = part(self, plus);
                 self.copy(to, from, size);
+            } else if words(&ty).len() == 2 {
+                let (a, n) = self.pair(o);
+                let to = part(self, plus);
+                self.store_pair(to, [a, n].map(Source::Cell));
             } else if ty != Ty::Unit {
                 let from = match wait {
                     Some(at) => self.held(Cell::Slot(at), RAX),
