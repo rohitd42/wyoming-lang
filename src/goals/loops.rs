@@ -1,5 +1,6 @@
 //! Loops, which only rely on their invariants.
 
+use super::state::Round;
 use super::*;
 use crate::mir::Loop;
 use std::collections::BTreeMap;
@@ -16,10 +17,18 @@ impl Exec<'_> {
     /// At the head of a loop. False if this path ends here, as it has been around once.
     pub fn at_loop(&mut self, b: usize, head: &Loop, s: &mut State) -> Res<bool> {
         self.line = head.line;
-        let before = s.loops.iter().find(|l| l.0 == b).map(|l| l.1);
+        let before = s.loops.iter().find(|l| l.head == b).cloned();
         self.invariants(s, head, Some(if before.is_some() { "this invariant after a round of the loop" } else { "this invariant before the loop" }))?;
-        if let Some(measure) = before {
-            if let (Some(old), Some(new)) = (measure, self.loop_measure(s, head)?) {
+        if let Some(before) = before {
+            // The assumptions about the loop are only right if nothing else changed.
+            let changes = self.changes(b);
+            let same = |l: Local| changes.contains_key(&l) || s.locals[l].is_none() || s.locals[l] == before.locals[l];
+            let through = |l: Local| changes.get(&l) != Some(&Change::Through) || s.locals[l].map(|v| v.end) == before.locals[l].map(|v| v.end);
+            let output = self.writes(b) || s.output == before.output;
+            if !output || !(0..s.locals.len()).all(|l| same(l) && through(l)) {
+                return err(head.line, "internal error: this loop changes more than was thought");
+            }
+            if let (Some(old), Some(new)) = (before.measure, self.loop_measure(s, head)?) {
                 self.line = head.line;
                 self.show(s, "that the loop ends", and(le(int(0), old), lt(new, old)));
             }
@@ -48,11 +57,7 @@ impl Exec<'_> {
                 s.locals[l] = None;
             }
         }
-        if self.inside(b).iter().any(|i| match self.f.blocks[*i].end.1 {
-            End::Print(..) => true,
-            End::Call { function, .. } => self.p.functions[function].promises.io,
-            _ => false,
-        }) {
+        if self.writes(b) {
             s.output = fresh("output", Sort::seq(Sort::Int));
         }
         self.invariants(s, head, None)?;
@@ -60,8 +65,16 @@ impl Exec<'_> {
         if measure.is_none() && self.f.promises.total {
             return err(head.line, "in a total function every loop needs a 'decreases'");
         }
-        s.loops.push((b, measure));
+        s.loops.push(Round { head: b, measure, locals: s.locals.clone(), output: s.output });
         Ok(true)
+    }
+
+    fn writes(&self, head: usize) -> bool {
+        self.inside(head).iter().any(|i| match self.f.blocks[*i].end.1 {
+            End::Print(..) => true,
+            End::Call { function, .. } => self.p.functions[function].promises.io,
+            _ => false,
+        })
     }
 
     /// Proves the invariants, or assumes them if there is nothing to call them.
@@ -94,18 +107,20 @@ impl Exec<'_> {
         head.decreases.as_ref().map(|m| self.specs.number(&m.expr, &self.env(s, &m.scope))).transpose()
     }
 
-    /// The blocks from which control gets back to the head without leaving the loop.
+    /// The blocks of a loop: those that every path enters through the head, and from which
+    /// it can get back there.
     fn inside(&self, head: usize) -> BTreeSet<usize> {
         let blocks = &self.f.blocks;
         let next = |b: usize| blocks[b].end.1.successors();
-        let mut after = BTreeSet::from([head]);
-        let mut todo = vec![head];
+        // What can be reached without the head is outside.
+        let mut outside = BTreeSet::from([0, head]);
+        let mut todo: Vec<usize> = [0].into_iter().filter(|b| *b != head).collect();
         while let Some(b) = todo.pop() {
-            todo.extend(next(b).into_iter().filter(|s| after.insert(*s)));
+            todo.extend(next(b).into_iter().filter(|s| outside.insert(*s)));
         }
         let mut back = BTreeSet::from([head]);
         loop {
-            let more: Vec<usize> = after.iter().copied().filter(|b| !back.contains(b) && next(*b).iter().any(|s| back.contains(s))).collect();
+            let more: Vec<usize> = (0..blocks.len()).filter(|b| !outside.contains(b) && !back.contains(b) && next(*b).iter().any(|s| back.contains(s))).collect();
             if more.is_empty() {
                 return back;
             }

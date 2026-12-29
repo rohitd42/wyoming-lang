@@ -5,7 +5,7 @@ use crate::mir::Local;
 use std::collections::{BTreeSet, HashMap};
 
 /// The value of a local. For references, the value they lead to.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Val {
     pub now: Term,
     /// For mutable references: the value when the borrow ends.
@@ -17,6 +17,15 @@ impl Val {
     }
 }
 
+/// One round of a loop, with what there was at its start.
+#[derive(Clone)]
+pub struct Round {
+    pub head: usize,
+    pub measure: Option<Term>,
+    pub locals: Vec<Option<Val>>,
+    pub output: Term,
+}
+
 #[derive(Clone)]
 pub struct State {
     pub locals: Vec<Option<Val>>,
@@ -26,8 +35,8 @@ pub struct State {
     pub output: Term,
     /// References whose final value has been settled.
     pub finished: BTreeSet<Local>,
-    /// The loops around, with their measure at the start of this round.
-    pub loops: Vec<(usize, Option<Term>)>,
+    /// The loops around.
+    pub loops: Vec<Round>,
     /// Which enum the number of a variant came from.
     pub discriminants: HashMap<Local, Term>,
 }

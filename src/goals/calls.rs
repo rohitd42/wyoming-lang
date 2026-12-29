@@ -10,7 +10,7 @@ impl Exec<'_> {
         for (l, v) in f.param_locals().zip(params) {
             let decl = &f.locals[l];
             let both = after.is_some() && decl.ty.is_mut_ref();
-            let now = Some(v.now).filter(|_| !both);
+            let now = (!both).then_some(v.now);
             env.insert(decl.name.clone(), Named { old: Some(v.now), now, new: v.end.filter(|_| both) });
         }
         if let Some(r) = result {
